@@ -129,3 +129,23 @@ systemctl --user restart jellyplex-monitor.service
 curl --retry 5 --retry-connrefused --cacert /etc/jellyplex/server.crt -fsS https://localhost:8443/ >/dev/null
 echo "Dashboard: https://localhost:8443/   Library: $movies"
 echo 'Complete Jellyfin and Plex setup in your browser and open MakeMKV once before ripping.'
+
+offer_star() {
+  local repo=briannewbold/JellyPlex account answer
+  local url="https://github.com/$repo"
+  echo "If JellyPlex saves you time, please give it a star on GitHub! $url"
+  [[ -t 0 ]] || return 0
+  if command -v gh >/dev/null && account=$(gh api --hostname github.com user --jq .login 2>/dev/null); then
+    read -r -p "Star $repo now as @$account using GitHub CLI? [y/N] " answer || return 0
+    [[ $answer == [yY] ]] || return 0
+    if gh api --hostname github.com --method PUT "user/starred/$repo"; then
+      echo 'Thanks for starring JellyPlex!'
+      return 0
+    fi
+    echo 'GitHub CLI could not add the star. Your installation is complete.'
+  fi
+  read -r -p 'Open GitHub in your browser to click Star? [y/N] ' answer || return 0
+  [[ $answer == [yY] ]] || return 0
+  xdg-open "$url" || echo "Visit $url and click Star."
+}
+offer_star

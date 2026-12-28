@@ -1,6 +1,10 @@
 # JellyPlex
 
-Turn an Omarchy desktop into a Jellyfin and Plex media server with a multi-drive disc queue, verified transfers and a password-protected status dashboard.
+JellyPlex makes MakeMKV more efficient with **0-click disc backups on [Omarchy](https://omarchy.org/)**. Open MakeMKV Automatic once, then just swap discs. By default, it scans each disc, copies the longest title, checks the duration and ejects the disc. Transfers verifies the copy in your library while you start the next disc.
+
+JellyPlex installs Jellyfin and Plex alongside MakeMKV and brings the whole backup queue into one password-protected dashboard. With multiple drives, you can keep ripping on one while another scans.
+
+A huge shoutout to [@dhh](https://github.com/dhh), David Heinemeier Hansson, the brains behind Omarchy, the most useful Linux distro of all!
 
 - **MakeMKV Automatic** watches optical drives while its window is open. One drive scans at a time. Other drives show **Waiting to scan** and can rip concurrently once scanned. A 15-second prompt lets you select all titles of at least 20 minutes when there are several. The default is the longest title.
 - **MakeMKV Transfers** resumes partial copies, checks SHA-256 and retries offline destinations. Press **D** to switch destinations. Closing Transfers leaves the background timer running.
@@ -18,6 +22,8 @@ cd JellyPlex
 ```
 
 The check prints the proposed settings without installing packages. Review the script, package build files and prompts before accepting. The installer uses pacman for Jellyfin and dependencies, and yay for the community packages [Plex Media Server](https://aur.archlinux.org/packages/plex-media-server) and [MakeMKV](https://aur.archlinux.org/packages/makemkv). It installs the included applications under `/opt/jellyplex` and adds desktop launchers. It leaves the system firewall alone.
+
+At the end of installation, you can give JellyPlex a star using a signed-in GitHub CLI or open the repository in your browser. Press Enter to skip.
 
 **Use a dedicated queue.** The timer checks all eligible MKVs under `~/Videos/JellyPlex`, including files you put there manually. After verifying the destination it **removes the queued original**. A different file with the same destination name keeps the original queued for review. Keep independent backups. Only copy media you are authorized to copy.
 
