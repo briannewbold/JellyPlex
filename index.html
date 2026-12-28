@@ -37,6 +37,10 @@ button[value=reboot]{background:#263c60}
 button[value=shutdown]{background:#632d36}
 button:disabled{opacity:.6;cursor:wait}
 @media(max-width:440px){header{gap:7px}header button{padding:9px}}
+#modes{display:flex;gap:5px;margin:0 0 8px}
+#modes button{flex:1}
+#modes [aria-pressed=true]{background:var(--accent);color:#101622;font-weight:700}
+#modeHint{margin-bottom:18px;line-height:1.4}
 </style>
 <main><header><div>Jelly<span>Plex</span></div>__ACCOUNT__</header>
 <!--LOGIN-->
@@ -50,7 +54,13 @@ button:disabled{opacity:.6;cursor:wait}
 <div class="cards">
 <article style="--accent:#a7caff;--glow:#325da466">
 <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="27"/><circle cx="32" cy="32" r="7"/><path d="M14 28a19 19 0 0 1 14-14m22 22a19 19 0 0 1-14 14"/></svg>
-<h2>MakeMKV Automatic</h2><div id="automatic">Checking drives…</div></article>
+<h2>MakeMKV Automatic</h2>
+<div id="modes" role="group" aria-label="Mode for new scans">
+<button value="movies" disabled>Movies</button>
+<button value="episodes" disabled>Episodes</button>
+</div>
+<small id="modeHint" role="status">Loading mode…</small>
+<div id="automatic">Checking drives…</div></article>
 <article style="--accent:#cbb4ff;--glow:#6b429966">
 <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M7 21h48L42 8m15 35H9l13 13"/></svg>
 <h2>MakeMKV Transfers</h2><div id="transfers">Checking transfers…</div></article>
@@ -146,13 +156,26 @@ function render(panel,rows){
     panel.append(box)
   }
 }
+let modeVersion=0, savingMode=false
+function showMode(mode){
+  const hint=document.getElementById('modeHint')
+  const description=mode==='episodes'?'All titles over 14 minutes, no prompt.':
+    mode==='movies'?'Longest title with an optional multi-title prompt.':''
+  for(const button of document.querySelectorAll('#modes button')){
+    button.disabled=savingMode || !description
+    button.setAttribute('aria-pressed',String(button.value===mode))
+  }
+  hint.textContent=description?'New scans · '+description:'Mode unavailable'
+}
 async function refresh(){
+  const version=modeVersion
   let data={}
   try{
     const response=await fetch('/status',{signal:AbortSignal.timeout(8000)})
     if(response.status===401){location.replace('/');return}
     if(response.ok) data=await response.json()
   }catch{}
+  if(!savingMode && version===modeVersion) showMode(data.mode)
   announce(data.results || [])
   for(const id of ['automatic','transfers']){
     const panel=document.getElementById(id)
@@ -162,6 +185,28 @@ async function refresh(){
     render(panel,summary(id,display))
   }
   setTimeout(refresh,3000)
+}
+for(const button of document.querySelectorAll('#modes button')){
+  button.onclick=async()=>{
+    if(savingMode || button.getAttribute('aria-pressed')==='true') return
+    savingMode=true
+    modeVersion++
+    const hint=document.getElementById('modeHint')
+    hint.textContent='Saving mode…'
+    try{
+      const response=await fetch('/mode',{method:'POST',body:new URLSearchParams({mode:button.value}),signal:AbortSignal.timeout(8000)})
+      if(response.status===401){location.replace('/');return}
+      if(!response.ok) throw Error()
+      const data=await response.json()
+      savingMode=false
+      showMode(data.mode)
+    }catch{
+      hint.textContent='Could not confirm mode. Checking again…'
+    }finally{
+      savingMode=false
+      modeVersion++
+    }
+  }
 }
 refresh()
 </script>

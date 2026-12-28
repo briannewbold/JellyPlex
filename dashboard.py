@@ -1,6 +1,8 @@
 import asyncio, ipaddress, secrets, ssl, time
 from collections import deque
 from pathlib import Path
+import runpy
+mode = runpy.run_path(str(Path(__file__).with_name('bin')/'makemkv_mode.py'))
 import pam, json
 from aiohttp import web, ClientSession, UnixConnector, WSMsgType
 
@@ -86,6 +88,15 @@ async def handle(req):
         if end<=now: sessions.pop(old,None)
     error=''
     if req.method=='POST':
+        if req.path == '/mode':
+            if not valid(key, ip): raise web.HTTPUnauthorized()
+            selected = (await req.post()).get('mode')
+            if selected not in mode['MODES']: raise web.HTTPBadRequest()
+            try:
+                mode['save'](selected)
+            except OSError:
+                raise web.HTTPServiceUnavailable()
+            return web.json_response({'mode': selected})
         if req.path == '/power' and settings['power']:
             if not valid(key, ip): raise web.HTTPUnauthorized()
             action = (await req.post()).get('action')
@@ -117,6 +128,10 @@ async def handle(req):
     if req.path == '/status':
         if not signed: raise web.HTTPUnauthorized()
         result = {}
+        try:
+            result['mode'] = mode['read']()
+        except (OSError, ValueError):
+            result['mode'] = None
         for name in ('automatic', 'transfers', 'results'):
             path = Path('/run/jellyplex') / (name + '.json')
             try:

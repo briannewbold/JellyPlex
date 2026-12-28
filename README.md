@@ -10,6 +10,13 @@ A huge shoutout to [@dhh](https://github.com/dhh), David Heinemeier Hansson, the
 - **MakeMKV Transfers** resumes partial copies, checks SHA-256 and retries offline destinations. Press **D** to switch destinations. Closing Transfers leaves the background timer running.
 - **JellyPlex Dashboard** shows drive activity, transfer progress, completion alerts and links to both media servers. The Codex terminal and system power controls are optional.
 
+## Choose a ripping mode
+
+Press **M** in the MakeMKV Automatic window, or select **Movies** or **Episodes** on the dashboard. Both controls show the same saved default for all drives. A change applies to the next scan, including a drive still waiting to scan. Discs already scanning or ripping keep their original setting.
+
+- **Movies** is the initial default. Automatic selects the longest title and offers the usual timed choice when multiple long titles are available.
+- **Episodes** automatically copies every title **longer than 14 minutes** without a prompt. A title of exactly 14:00 is excluded. Long extras and combined titles also qualify. If no title qualifies, Automatic skips and ejects the disc.
+
 ## Install
 
 Use a current Omarchy desktop session with sudo access, Git, Python, yay, an optical drive and enough free space for both the queued rip and its destination copy. Run as your regular desktop user. Start on a trusted network and complete both server setup wizards promptly.

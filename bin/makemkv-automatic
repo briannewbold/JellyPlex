@@ -2,6 +2,10 @@
 import csv, fcntl, os, re, shutil, signal, subprocess as sp, tempfile, time
 from pathlib import Path
 import runpy
+import select as io_select
+import termios
+import tty
+mode = runpy.run_path(str(Path(__file__).with_name('makemkv_mode.py')))
 movie_name = runpy.run_path(str(Path(__file__).with_name("makemkv_name.py")))["movie_name"]
 
 ROOT = Path.home() / "Videos/JellyPlex"
@@ -44,7 +48,15 @@ def dashboard(states, samples, primary):
         rows.append(f"\033[{color}m  {clean[:width]}\033[0m")
     row("MakeMKV   /   Automatic     " + time.strftime("%H:%M:%S"), "1;36")
     try:
-        row(f"Local free   {shutil.disk_usage(ROOT).free/1e9:,.1f} GB    •    Insert a disc to copy its longest title")
+        current = mode['read']()
+        other = 'Movies' if current == 'episodes' else 'Episodes'
+        row(f"Mode: {current.title()}    [M] Switch to {other} for new scans", "1;32")
+        hint = "All titles over 14 min • No prompt" if current == 'episodes' else "Longest title • Optional multi-title prompt"
+    except (OSError, ValueError):
+        row("Cannot read rip mode. Check /var/lib/jellyplex.", "31")
+        hint = ""
+    try:
+        row(f"Local free   {shutil.disk_usage(ROOT).free/1e9:,.1f} GB    •    {hint}")
     except OSError:
         row("Local storage unavailable")
     if not primary:
@@ -190,7 +202,7 @@ def ask_all(name, count, duration):
         while Gtk.events_pending():
             Gtk.main_iteration_do(False)
 
-def select(lines):
+def select(lines, scan_mode="movies"):
     sizes, durations, name = {}, {}, ""
     for line in lines:
         if line.startswith("TINFO:"):
@@ -203,6 +215,8 @@ def select(lines):
     if not sizes: raise RuntimeError("No readable titles found")
     name = re.sub(r'[^\w .()-]', '_', name).strip(' .')[:80] or 'Disc'
     titles = [(i, size, durations.get(i, "")) for i, size in sizes.items()]
+    if scan_mode == 'episodes':
+        return name, [title for title in titles if seconds(title[2]) > 14 * 60]
     longest = max(titles, key=lambda t: (seconds(t[2]), t[1]))
     long_titles = [t for t in titles if seconds(t[2]) >= LONG_TITLE]
     if len(long_titles) > 1:
@@ -236,13 +250,21 @@ def rip():
     report("Waiting to scan")
     with shared_lock(".scan.lock"):
         if status()!=4: return
+        scan_mode = mode["read"]()
         work = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=ROOT))
         report("Scanning", work=str(work), start=time.monotonic())
         with (work/"rip.log").open("w", buffering=1) as log:
             # Consume the entire MakeMKV process before releasing the scan lock.
             lines = list(run(["info","dev:"+DEV], log))
     with (work/"rip.log").open("a", buffering=1) as log:
-        name, titles = select(lines)
+        name, titles = select(lines, scan_mode)
+        if not titles:
+            report("Skipped", name="")
+            note("Episodes mode: no titles over 14 minutes. Disc skipped.")
+            sp.run(["eject", DEV])
+            (work/"rip.log").unlink()
+            work.rmdir()
+            return
         report("Preparing", name=name, message="")
         reserve(work, sum(t[1] for t in titles))
         for position, title in enumerate(titles, 1):
@@ -372,10 +394,13 @@ def supervise(directory):
         live = sys.stdout.isatty()
         samples = {}
         if not live and not primary: print("Previous window is handling /dev/sr0 until it closes.")
-        if not live: print("Insert discs to copy their longest titles. Close this window to stop.")
+        if not live: print("Insert discs to copy. Close this window to stop.")
+        keyboard = live and sys.stdin.isatty()
+        original = termios.tcgetattr(sys.stdin) if keyboard else None
         workers = {}
         previous = devices()
         try:
+            if keyboard: tty.setcbreak(sys.stdin)
             if live: print("\033[?1049h\033[?25l", end="")
             while True:
                 current = devices()
@@ -394,8 +419,19 @@ def supervise(directory):
                         env=env, stdout=sp.DEVNULL if live else None, stderr=sp.STDOUT)
                 if live: draw(workers, current, directory, samples, primary)
                 previous = current
-                time.sleep(1)
+                if not keyboard:
+                    time.sleep(1)
+                elif io_select.select([sys.stdin], [], [], 1)[0]:
+                    key = os.read(sys.stdin.fileno(), 64)
+                    if not key:
+                        break
+                    if key.lower() == b'm':
+                        try:
+                            mode['save']('movies' if mode['read']() == 'episodes' else 'episodes')
+                        except (OSError, ValueError) as exc:
+                            note(f"Could not switch mode: {exc}")
         finally:
+            if keyboard: termios.tcsetattr(sys.stdin, termios.TCSADRAIN, original)
             if live: print("\033[?25h\033[?1049l", end="", flush=True)
             for worker in workers.values():
                 if worker.poll() is None: worker.terminate()

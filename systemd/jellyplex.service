@@ -4,6 +4,8 @@ After=network.target
 
 [Service]
 User=@USER@
+StateDirectory=jellyplex
+StateDirectoryMode=0700
 ExecStart=/usr/bin/python -I /opt/jellyplex/dashboard.py
 WorkingDirectory=/opt/jellyplex
 Restart=on-failure
