@@ -1,0 +1,180 @@
+#!/usr/bin/python -u
+import os,sys,time,subprocess as sp,shutil,collections,runpy
+from pathlib import Path
+cfg=runpy.run_path(str(Path(__file__).with_name('makemkv-transfer')))
+root,remote=cfg['root'],cfg['remote']
+speed={'Uploading':19e6,'Verifying':14e6,'Checking local file':300e6}
+samples=collections.deque(maxlen=16)
+done={}
+history=Path('/run/user')/str(os.getuid())/'makemkv-verified.json'
+import json
+if history.exists():done.update(json.loads(history.read_text()))
+last=None
+def eta(t):
+    m=int(t//60)
+    return f'{m//60}h {m%60:02}m' if m>=60 else f'{m}m {int(t%60):02}s'
+def gb(n): return f'{n/1e9:.2f} GB'
+def command(*args):
+    return sp.run(args,text=True,stdout=sp.PIPE).stdout.strip()
+def position():
+    pid=command('systemctl','--user','show','makemkv-transfer.service','-p','MainPID','--value')
+    base=Path('/proc')/pid
+    if pid=='0':return '',None,0
+    for fd in sorted((base/'fd').iterdir(),reverse=True):
+        if int(fd.name)<3:continue
+        p=fd.readlink()
+        if cfg['local'] and p.is_relative_to(cfg['staging']):
+            p=remote/p.name
+        if not p.is_relative_to(remote) and not p.is_relative_to(root):continue
+        info=(base/'fdinfo'/fd.name).read_text().splitlines()
+        pos=int(info[0].split()[1])
+        mode=int(info[1].split()[1],8)&3
+        stage='Uploading' if mode else 'Verifying' if p.is_relative_to(remote) else 'Checking local file'
+        relative=p.relative_to(remote if p.is_relative_to(remote) else root)
+        if relative.name.startswith('.') and relative.name.endswith('.partial'):
+            relative=relative.with_name(relative.name[1:-8])
+        return stage,str(relative),pos
+    return '',None,0
+def draw():
+    global last
+    stage,key,pos=position()
+    online=cfg['available']()
+    jobs={}
+    for f in cfg['candidates']():
+        name=str(f.relative_to(root))
+        size=f.stat().st_size
+        part=cfg['partial'](f)
+        if key == part.name[1:-8] or (stage == 'Verifying' and key == cfg['destination'](f).name):
+            key=name
+        sent=min(size,part.stat().st_size) if online and part.exists() else 0
+        if name==key:
+            sent=min(pos,size) if stage=='Uploading' else size
+        jobs[name]=(size,sent,f.name)
+    records=command('journalctl','--user','-u','makemkv-transfer.service','-b','-o','cat','--no-pager','-g','^Verified size ','-n','200').splitlines()
+    for record in records:
+        bits=record.split(' ',3)
+        if len(bits)==4 and bits[2].isdecimal() and bits[3] not in jobs:
+            done[bits[3]]=int(bits[2])
+    if __name__ == '__main__' and done and (not history.exists() or history.read_text()!=json.dumps(done)):
+        cache=history.with_suffix('.'+str(os.getpid()))
+        cache.write_text(json.dumps(done))
+        cache.replace(history)
+    if (key,stage)!=last:
+        samples.clear()
+        last=(key,stage)
+    live=None
+    if key:
+        samples.append((time.monotonic(),pos))
+        elapsed=samples[-1][0]-samples[0][0]
+        if len(samples)>1:
+            t0,b0=samples[max(0,len(samples)-5)]
+            live=max(0,(pos-b0)/(samples[-1][0]-t0))
+        if elapsed>3:
+            rate=(pos-samples[0][1])/elapsed
+            if rate>0:speed[stage]=.7*speed[stage]+.3*rate
+    width=max(32,min(90,shutil.get_terminal_size().columns-4))
+    rows=[]
+    def row(s='',color=0):
+        rows.append(f'\033[{color}m  '+''.join(c if c.isprintable() else ' ' for c in s)[:width]+'\033[0m')
+    def bar(n,total):
+        ratio=min(1,n/max(total,1))
+        w=width-10
+        row('━'*int(w*ratio)+'·'*(w-int(w*ratio))+f'  {ratio:5.1%}',36)
+    pending=sorted((k for k in jobs if k!=key),key=lambda k:(not jobs[k][1],jobs[k][0]))
+    row('MakeMKV   /   '+cfg['label']+'     '+time.strftime('%H:%M:%S'), '1;36')
+    row(''+cfg['location']+'  •    '+str(len(pending))+' queued    •    '+str(len(done))+' verified this boot')
+    space='Free   unavailable'
+    if online:
+        try:
+            usage=shutil.disk_usage(remote)
+            if usage.total:
+                space=f'Free   {usage.free/1e9:,.1f} GB ({usage.free/usage.total:.1%})'
+        except OSError:pass
+    label={'Uploading':'Upload','Verifying':'Verify read','Checking local file':'Local read'}.get(stage,'Transfer')
+    measured=('Measuring…' if key else '0.0 MB/s') if live is None else f'{live/1e6:.1f} MB/s'
+    rate_text=f'{label} rate   {measured}'
+    if len(space)+len(rate_text)+5<=width:
+        row(space+'     '+rate_text,'1;36')
+    else:
+        row(space,'1;36')
+        row(rate_text,'1;36')
+    row()
+    left=0
+    if key in jobs:
+        size,sent,filename=jobs[key]
+        pos=min(size,pos)
+        rate=speed[stage]
+        left=(size-pos)/rate+(size/speed['Verifying'] if stage!='Verifying' else 0)
+        row(stage+'   •   '+key,'1;33')
+        row(filename)
+        bar(pos,size)
+        row(f'{gb(pos)} / {gb(size)}    ~{eta((size-pos)/rate)} left in stage')
+        row('Current file including verification    ~'+eta(left) if live!=0 else 'No data moving • waiting for transfer')
+    else:
+        row(('Movies unavailable • Check the library folder' if cfg['local'] else 'Offline • Sign in with Connect SMB • Retrying automatically') if not online else 'Waiting for transfer service' if jobs else 'All completed rips transferred' if done else 'Waiting for completed rips',33)
+    total=sum(done.values())+sum(x[0] for x in jobs.values())
+    uploaded=sum(done.values())+sum(x[1] for x in jobs.values())
+    checked=sum(done.values())+(pos if stage=='Verifying' and key in jobs else 0)
+    remaining=left+sum((jobs[k][0]-jobs[k][1])/speed['Uploading']+jobs[k][0]/speed['Verifying'] for k in pending)
+    row()
+    row('Overall upload    '+gb(uploaded)+' / '+gb(total),'1;36')
+    if total:bar(uploaded,total)
+    if online and uploaded<total and live!=0:
+        last_upload=left-jobs[key][0]/speed['Verifying'] if key in jobs and stage=='Uploading' else 0
+        cursor=left
+        for k in pending:
+            size,sent,_=jobs[k]
+            cursor+=(size-sent)/speed['Uploading']
+            if sent<size:last_upload=cursor
+            cursor+=size/speed['Verifying']
+        row('Last upload finishes in ~'+eta(max(0,last_upload)))
+    row('Upload and verification    '+('~'+eta(remaining)+' remaining' if online and jobs and live!=0 else 'Complete' if not jobs else 'Paused'),'1;32')
+    if total:bar(uploaded+checked,2*total)
+    if pending:
+        row()
+        row('QUEUE','1;33')
+        for k in pending[:max(1,shutil.get_terminal_size().lines-len(rows)-3)]:
+            size,sent,_=jobs[k]
+            row(('Verify' if sent==size else 'Resume' if sent else 'Upload').ljust(9)+gb(size).ljust(12)+k)
+    row()
+    row('[D] Change destination    [Q] Close    •    Transfers continue in background',2)
+    return '\n'.join(rows)
+if __name__ == '__main__':
+    once='--once' in sys.argv
+    if not once:
+        if not cfg['local']:
+            sp.Popen([str(Path(__file__).with_name('makemkv-connect'))])
+        else:
+            sp.run(['systemctl','--user','start','--no-block','makemkv-transfer.service'])
+    try:
+        if not once: print('\033[?1049h\033[?25l',end='')
+        while True:
+            try: print('\033[H\033[2J'+draw(),end='',flush=True)
+            except (OSError,sp.SubprocessError) as e:
+                if once:raise
+                print('\033[HUpdating transfer status…',end='')
+            if once:break
+            if not sys.stdin.isatty():
+                time.sleep(3)
+                continue
+            import select, termios, tty
+            old = termios.tcgetattr(0)
+            try:
+                tty.setcbreak(0)
+                keypress = os.read(0,1).lower() if select.select([0],[],[],3)[0] else None
+            finally:
+                termios.tcsetattr(0, termios.TCSADRAIN, old)
+            if keypress in (b'q', b''):
+                break
+            if keypress == b'd':
+                print('\033[H\033[2J\033[?25h',end='',flush=True)
+                sp.run([str(Path(__file__).with_name('makemkv-destination'))])
+                print('\033[?25l',end='',flush=True)
+            if cfg['selection']() != cfg['selected']:
+                cfg=runpy.run_path(str(Path(__file__).with_name('makemkv-transfer')))
+                remote=cfg['remote']
+                samples.clear()
+                last=None
+    except KeyboardInterrupt:pass
+    finally:
+        if not once:print('\033[?25h\033[?1049l',end='')

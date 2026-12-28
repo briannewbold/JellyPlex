@@ -1,0 +1,281 @@
+#!/usr/bin/python -u
+import hashlib, os, subprocess as sp, time
+from pathlib import Path
+import runpy, signal
+import json
+movie_name = runpy.run_path(str(Path(__file__).with_name("makemkv_name.py")))["movie_name"]
+settings = json.loads(Path('/etc/jellyplex/settings.json').read_text())
+root = Path.home()/'Videos/JellyPlex'
+log_archive = Path.home()/'.local/state/jellyplex/logs'
+movies = Path(settings['movies'])
+staging = movies/'.makemkv-incoming'
+choices = {'movies': ('JellyPlex Movies', str(movies))}
+uri = settings['smb']
+smb = None
+if uri:
+    user, address = uri[6:].split('@')
+    host, share = address.split('/')
+    smb = Path('/run/user')/str(os.getuid())/'gvfs'/f'smb-share:server={host.lower()},share={share.lower()},user={user}'
+    choices['smb'] = ('SMB', uri)
+preference = log_archive.parent/'destination'
+def selection():
+    try:
+        key = preference.read_text().strip()
+        return key if key in choices else 'movies'
+    except FileNotFoundError:
+        return 'movies'
+
+selected = selection()
+label, location = choices[selected]
+local = selected == 'movies'
+remote = movies if local else smb
+
+def available():
+    if not local:
+        return remote.is_dir()
+    try:
+        return (Path(settings['mount']).is_mount() and all(
+            not folder.is_symlink() and folder.is_dir()
+            and folder.stat().st_dev == movies.stat().st_dev
+            and os.access(folder, os.W_OK | os.X_OK)
+            for folder in (movies, staging)))
+    except OSError:
+        return False
+
+def notify(msg):
+    print(msg)
+    sp.run(['notify-send','-a','MakeMKV Automatic','-i','makemkv','MakeMKV Automatic',msg])
+def progress():
+    # Bound stalled filesystem calls without limiting total movie runtime.
+    signal.alarm(180)
+
+def stalled(*_):
+    print('No progress for 180 seconds. Retrying on next timer tick.')
+    os._exit(1)
+
+def checksum(p):
+    # Never combine bytes from different opens after a reconnect.
+    before = identity(p)
+    h = hashlib.sha256()
+    with p.open('rb', buffering=0) as f:
+        remaining = before[2]
+        while remaining:
+            data = f.read(min(1024*1024, remaining))
+            if not data:
+                raise IOError('Short read')
+            h.update(data)
+            remaining -= len(data)
+            progress()
+    if identity(p) != before:
+        raise IOError('File changed during verification')
+    return h.digest()
+
+def identity(p):
+    s=p.stat()
+    return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns
+def destination(src):
+    # Older Automatic sessions still use MakeMKV's original filenames.
+    if src.parent != root and (src.parent/'rip.log').is_file():
+        movies = [p for p in src.parent.iterdir() if p.suffix.lower() == '.mkv']
+        # Preserve the final title number after its siblings have transferred.
+        prefix = Path(movie_name(src.parent.name)).stem + " - Title "
+        if src.stem.startswith(prefix) and src.stem[len(prefix):].isdecimal():
+            return remote/src.name
+        if movies == [src]:
+            return remote/movie_name(src.parent.name)
+    return remote/src.name
+
+def identified_destination(src):
+    fallback = destination(src)
+    if src.parent != root and (src.parent/'rip.log').is_file():
+        if fallback.name == src.name and " - Title " in src.stem:
+            return fallback, 'multiple titles on disc'
+        if sum(p.suffix.lower()=='.mkv' for p in src.parent.iterdir()) > 1:
+            return fallback, 'multiple titles on disc'
+    try:
+        helper = Path(__file__).with_name('makemkv_identify.py')
+        identify = runpy.run_path(str(helper))
+        title, reason = identify['transfer_title'](src, fallback)
+        if title and identify['clean'](title)==title and len(os.fsencode(title))<=245:
+            target = fallback.with_name(title+'.mkv')
+            # A previous run may have published under the original name.
+            # Let the normal full checksum check decide if it is the same file.
+            if target != fallback and fallback.exists() and not target.exists():
+                return fallback, 'existing filename; suggested '+title
+            return target, ''
+        return fallback, reason
+    except Exception as error:
+        print('Identification unavailable:', error)
+        return fallback, 'identification unavailable'
+
+def partial(src):
+    # Different source folders can contain identical MakeMKV filenames.
+    key = hashlib.sha256(os.fsencode(src.relative_to(root))).hexdigest()
+    return (staging if local else remote)/('.'+key+'.partial')
+
+def transfer(src):
+    original=identity(src)
+    if not original[2]: raise ValueError('Empty file')
+    if os.getenv("MAKEMKV_VISION_MODEL"):
+        signal.alarm(420)  # Bound frame extraction and local inference separately from copy stalls.
+    out, review = identified_destination(src)
+    progress()
+    print('Destination:', out, review)
+    if identity(src)!=original:
+        raise ValueError('File changed during identification')
+    if out.is_symlink():raise ValueError('Unexpected symlink')
+    if out.exists():
+        if not out.is_file() or out.stat().st_size!=original[2] or checksum(out)!=checksum(src):
+            raise ValueError('Different movie already exists at destination')
+    else:
+        tmp=partial(src)
+        print('Uploading',src)
+        h=hashlib.sha256()
+        offset=tmp.stat().st_size if tmp.exists() else 0
+        if tmp.is_symlink():raise ValueError('Unexpected symlink')
+        if offset > original[2]:
+            print('Restarting oversized partial', tmp)
+            tmp.unlink()
+            offset = 0
+        if offset==original[2]:
+            expected=checksum(src)
+        else:
+            with src.open('rb') as f,tmp.open('ab' if offset else 'xb') as g:
+                if offset:
+                    print('Resuming at',offset)
+                    remaining=offset
+                    while remaining:
+                        chunk=f.read(min(4194304,remaining))
+                        if not chunk:raise ValueError('Short source')
+                        h.update(chunk)
+                        remaining-=len(chunk)
+                        progress()
+                while block:=f.read(4194304):
+                    h.update(block)
+                    g.write(block)
+                    progress()
+            expected=h.digest()
+        print('Verifying',src.name)
+        if checksum(tmp) != expected:
+            if identity(src) == original and not tmp.is_symlink():
+                tmp.unlink()
+            raise IOError('SHA-256 mismatch. Requeued for fresh upload')
+        if out.exists():raise FileExistsError(out)
+        if local:
+            # Publish without overwriting a file created by a network client.
+            if settings['managed']:
+                sp.run(['setfacl','-m','u:plex:r--,u:jellyfin:r--',str(tmp)],check=True)
+            with tmp.open('rb') as file:
+                os.fsync(file.fileno())
+            os.link(tmp, out)
+            tmp.unlink()
+        else:
+            sp.run(['gio','move' ,str(tmp),str(out)],timeout=60,check=True,stdin=sp.DEVNULL)
+    if local:
+        fd = os.open(remote, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if not available() or out.is_symlink():
+            raise IOError('Movies unavailable')
+    if not local and checksum(out) != checksum(src):
+        raise IOError('Published SMB file failed verification')
+    if identity(src)!=original or out.stat().st_size!=original[2]:
+        raise ValueError('File changed')
+    if sp.run(["fuser","-s",str(src)]).returncode != 1:
+        raise ValueError("Source in use")
+    src.unlink()
+    print("Verified size",original[2],src.relative_to(root))
+    if src.parent != root:
+        folder = src.parent
+        log = folder/'rip.log'
+        try:
+            if (list(folder.iterdir()) == [log] and not log.is_symlink()
+                    and log.is_file() and 'MSG:5036,' in log.read_text(errors='replace')):
+                archive = log_archive
+                archive.mkdir(parents=True, exist_ok=True)
+                log.rename(archive/f'{time.time_ns()}-{folder.name}.log')
+            folder.rmdir()
+        except OSError as error:
+            import errno
+            if error.errno != errno.ENOTEMPTY:
+                print('Folder cleanup skipped', folder, error)
+    message = f'Verified {out.name} at {label} and removed source copy of {src.relative_to(root)}'
+    if review:
+        message += f'\nReview title: {review}'
+    notify(message)
+
+def candidates(folder=None):
+    if folder is None:
+        folder=root
+    for entry in folder.iterdir():
+        if entry.name.startswith('.') or entry.is_symlink():
+            continue
+        if entry.is_dir():
+            yield from candidates(entry)
+        elif entry.suffix.lower()=='.mkv' and entry.is_file() and entry.stat().st_size:
+            yield entry
+
+def ready(src):
+    if time.time()-src.stat().st_mtime < 60:
+        return False
+    log=src.parent/'rip.log'
+    if log.is_symlink() or (log.exists() and (not log.is_file() or
+            'MSG:5036,' not in log.read_text(errors='replace'))):
+        return False
+    if sp.run(['fuser','-s',str(src)]).returncode != 1:
+        return False
+    duration=sp.check_output(['ffprobe','-v','error','-show_entries','format=duration',
+                              '-of','csv=p=0',str(src)],timeout=30)
+    return float(duration)>0
+
+def accessible():
+    if local:
+        return available()
+    try:
+        with os.scandir(remote) as entries:
+            next(entries, None)
+        return True
+    except OSError as error:
+        print('Rips unavailable', error)
+        return False
+
+def connect():
+    if accessible():
+        return True
+    if local:
+        return False
+    # GVfs can retain a dead session after the server restarts.
+    if remote.parent.is_dir() and remote.name in os.listdir(remote.parent):
+        sp.run(['gio', 'mount', '-u', uri], stdin=sp.DEVNULL, timeout=30)
+    sp.run(['gio', 'mount', uri], stdin=sp.DEVNULL, timeout=45)
+    return accessible()
+
+def main():
+    signal.signal(signal.SIGALRM, stalled)
+    progress()
+    if not connect():
+        print('Destination unavailable', location)
+        return
+    progress()
+    def priority(src):
+        progress()
+        part=partial(src)
+        return not part.exists(),src.stat().st_size
+    for src in sorted(candidates(),key=priority):
+        if selection() != selected or (local and not available()):
+            return
+        try:
+            progress()
+            if ready(src):
+                transfer(src)
+        except FileNotFoundError as e:
+            print('File missing. Rechecking queue next cycle', src, e)
+        except OSError as e:
+            print('Kept local file for retry', src, e)
+            if not accessible():
+                return
+        except Exception as e:
+            print('Kept local file',src,e)
+if __name__=='__main__':main()

@@ -1,0 +1,10 @@
+[Unit]
+Description=MakeMKV read-only dashboard status
+
+[Service]
+ExecStart=/usr/bin/python -I /opt/jellyplex/monitor.py
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Verify MakeMKV uploads to JellyPlex before local cleanup
+[Service]
+Type=oneshot
+ExecStart=/opt/jellyplex/bin/makemkv-transfer
+TimeoutStartSec=infinity

@@ -1,0 +1,208 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JellyPlex</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#f4f7ff;background:radial-gradient(ellipse at 16% 0%,#1a2442,transparent 56%),#090c15;font:16px system-ui;min-height:100vh}
+main{max-width:1030px;margin:auto;padding:6vh 5vw}header,footer{display:flex;align-items:center;justify-content:space-between;gap:16px}header{font-weight:700;letter-spacing:-.03em;font-size:22px}header span{color:#9ebaff}
+h1{font-size:clamp(36px,6vw,68px);letter-spacing:-.055em;line-height:1.05;margin:12vh 0 32px}
+nav{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}a,section{border:1px solid #ffffff1f;background:#141925;border-radius:22px;padding:28px;color:inherit;text-decoration:none}
+a{background:radial-gradient(circle at 50% 16%,var(--glow),transparent 63%),#131824;transition:.18s}a:hover,a:focus-visible{transform:translateY(-4px);border-color:#859bc7}
+svg{display:block;width:88px;height:88px;margin:24px auto 54px}b{font-size:24px;letter-spacing:-.04em}b:after{content:'↗';float:right;color:#afbcd5;font-weight:400}
+small,footer,label{color:#a6b2c9;font-size:14px}small{display:block;margin-top:6px}footer{margin-top:34px}
+button,input{font:inherit;border:1px solid #ffffff29;border-radius:10px;padding:12px;color:inherit;background:#101622}button{cursor:pointer;font-size:14px;padding:9px 16px}section{max-width:430px;margin:14vh auto}section h1{margin:8px 0 24px;font-size:38px}input,section button{width:100%;margin-top:10px}section button{background:#adc4ff;color:#101525;font-weight:700;padding:13px}p{color:#ffbda8}
+@media(max-width:740px){nav{grid-template-columns:1fr}svg{float:left;margin:0 22px 0 0;width:55px;height:55px}h1{margin-top:8vh}a{padding:22px}}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+article{padding:24px 28px;border:1px solid #ffffff1f;border-radius:22px;background:radial-gradient(ellipse at 50% 0%,var(--glow),transparent 75%),#131824}
+article svg{width:58px;height:58px;margin:0 auto 20px;fill:none;stroke:var(--accent);stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+h2{margin:0 0 14px;font-size:24px;letter-spacing:-.04em}
+.job{font-size:15px;color:var(--accent);font-weight:600;overflow-wrap:anywhere}
+.job+.job{border-top:1px solid #ffffff18;padding-top:12px;margin-top:12px}
+.job small{font-weight:400;margin-top:4px}
+.problem small:first-of-type,.problem span{color:#ffbda8}
+.job strong{float:right;font-variant-numeric:tabular-nums}
+progress{display:block;width:100%;height:6px;margin:12px 0;border:0;border-radius:6px;overflow:hidden;background:#ffffff18;accent-color:var(--accent)}
+progress::-webkit-progress-bar{background:#ffffff18}
+progress::-webkit-progress-value{background:var(--accent);border-radius:6px}
+@media(max-width:740px){.cards{grid-template-columns:1fr}article{padding:22px}article svg{width:36px;height:36px;margin:0 12px 0 0}h2{font-size:20px;min-height:36px;display:flex;align-items:center}}
+#alerts{position:fixed;right:16px;bottom:16px;width:min(370px,calc(100% - 32px));z-index:2}
+#alerts div{background:#142923;border:1px solid #80dcc0;box-shadow:0 8px 28px #0008;border-radius:14px;padding:16px;margin-top:8px;overflow-wrap:anywhere}
+#alerts .failed{background:#3b1e23;border-color:#ffa892}
+#notify{margin-top:14px}
+#system{margin-left:auto}
+dialog{background:#141925;color:inherit;border:1px solid #ffffff29;border-radius:22px;padding:26px;width:min(420px,92vw)}
+dialog::backdrop{background:#050815bb}
+dialog form{display:flex;flex-wrap:wrap;gap:10px}
+dialog button{flex:1}
+dialog button:hover,#system:hover{border-color:#adc4ff}
+button[value=reboot]{background:#263c60}
+button[value=shutdown]{background:#632d36}
+button:disabled{opacity:.6;cursor:wait}
+@media(max-width:440px){header{gap:7px}header button{padding:9px}}
+</style>
+<main><header><div>Jelly<span>Plex</span></div>__ACCOUNT__</header>
+<!--LOGIN-->
+<section><h1>Sign in</h1><form method="post" action="/login"><input type="hidden" name="username" value="__USER__" autocomplete="username"><label>Machine password for __USER__<input type="password" name="password" required autofocus autocomplete="current-password"></label>__ERROR__<button>Continue</button></form></section>
+<!--HOME-->
+<h1>Choose an app</h1><nav>
+<a href="http://__HOST__:8096/" style="--glow:#56398888"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="j" x2="1" y2=".65"><stop stop-color="#c677ef"/><stop offset="1" stop-color="#00aaff"/></linearGradient></defs><path fill="url(#j)" fill-rule="evenodd" d="M50 3C39 3 0 78 5 87C10 96 90 96 95 87C100 78 61 3 50 3ZM50 21C44 21 17 74 20 78C23 82 77 82 80 78C83 74 56 21 50 21ZM50 43C46 43 33 67 35 70Q50 73 65 70C67 67 54 43 50 43Z"/></svg><b>Jellyfin</b><small>Movies · Open media server</small></a>
+<a href="http://__HOST__:32400/web/" style="--glow:#98601066"><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="#f8b32b" d="M19 5H53L83 50 53 95H19L49 50Z"/></svg><b>Plex</b><small>Movies · Plex Web</small></a>
+<a href="/agent/" style="--glow:#216d7066"><svg viewBox="0 0 100 100" fill="none" stroke="#8debd3" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="12" width="88" height="76" rx="20"/><path d="m26 35 16 15-16 15m28 0h18"/></svg><b>Codex</b><small>Omarchy · __USER__</small></a>
+</nav>
+<div class="cards">
+<article style="--accent:#a7caff;--glow:#325da466">
+<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="27"/><circle cx="32" cy="32" r="7"/><path d="M14 28a19 19 0 0 1 14-14m22 22a19 19 0 0 1-14 14"/></svg>
+<h2>MakeMKV Automatic</h2><div id="automatic">Checking drives…</div></article>
+<article style="--accent:#cbb4ff;--glow:#6b429966">
+<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M7 21h48L42 8m15 35H9l13 13"/></svg>
+<h2>MakeMKV Transfers</h2><div id="transfers">Checking transfers…</div></article>
+</div>
+<button id="notify" hidden>Enable rip notifications</button>
+<small id="notice"></small>
+<div id="alerts" role="status" aria-live="polite"></div>
+<script nonce="__NONCE__">
+const opened=__OPENED__
+const shown=new Set()
+const notify=document.getElementById('notify')
+const notice=document.getElementById('notice')
+function permission(){
+  const state=window.isSecureContext && window.Notification ? Notification.permission : 'unsupported'
+  notify.hidden=state!=='default'
+  notice.textContent=state==='granted'?'Rip notifications enabled while this dashboard is open.':
+    state==='denied'?'Dashboard alerts only. Allow notifications in browser settings for system alerts.':
+    state==='unsupported'?'Dashboard alerts only. System alerts require a supported browser and trusted HTTPS.':''
+}
+notify.onclick=async()=>{
+  try{await Notification.requestPermission()}catch{notice.textContent='Browser permission unavailable.';return}
+  permission()
+}
+permission()
+function announce(results){
+  for(const item of results){
+    if(item.at<opened || shown.has(item.id)) continue
+    shown.add(item.id)
+    const text=item.title+' - '+item.result
+    const alert=document.createElement('div')
+    alert.textContent=text
+    if(item.result==='Failed') alert.className='failed'
+    document.getElementById('alerts').append(alert)
+    setTimeout(()=>alert.remove(),15000)
+    if(window.Notification && Notification.permission==='granted'){
+      try{new Notification(text,{tag:'jellyplex-rip-'+item.id})}catch{
+        notice.textContent='System notifications unavailable. Alerts will appear here.'
+      }
+    }
+  }
+}
+function summary(id,display){
+  if(!display.startsWith('MakeMKV')) return [{label:display}]
+  const percent=text=>text.match(/^[━·]+\s+([\d.]+)%/m)?.[1]
+  if(id==='automatic'){
+    const drives=display.split(/^\/dev\/sr/m).slice(1)
+    if(!drives.length) return [{label:'Waiting for a drive'}]
+    return drives.map(block=>{
+      const [number,info='']=block.split('\n')[0].split(/\s+•\s+/)
+      const [stage,title]=info.split(/\s{4,}/)
+      const waiting=stage.startsWith('Waiting') && stage!=='Waiting to scan'
+      const failed=stage==='Failed'||block.includes('Rip failed:')
+      const state=waiting?'Waiting for disc':stage
+      const detail=failed?(waiting?'Failed · ':'')+(title||'Unknown disc'):
+        waiting && title?'Saved · '+title:title
+      return {label:'Drive '+(Number(number)+1)+' · '+state,detail,failed,
+              progress:waiting||failed?undefined:percent(block)}
+    })
+  }
+  const destination=display.split('\n')[0].replace(/^MakeMKV\s+\/\s+/,'').replace(/\s+\d\d:\d\d:\d\d$/,'')
+  const queued=display.match(/\d+ queued/)?.[0]
+  const current=display.split('\nOverall upload')[0]
+  const active=current.match(/^(Uploading|Verifying|Checking local file)\s+•\s+(.+)$/m)
+  const idle=current.match(/^(Movies unavailable|Offline|Waiting for transfer service|All completed rips transferred|Waiting for completed rips)/m)?.[1]
+  const stalled=current.includes('No data moving')
+  return [{label:stalled?'Paused':active?.[1]||idle||'Checking transfers…',
+           detail:active?.[2].split('/')[0].replace(/\.mkv$/i,''),
+           progress:active?percent(current):undefined,
+           failed:stalled||idle==='Offline'||idle==='Movies unavailable',
+           meta:[destination,queued].filter(Boolean).join(' · ')}]
+}
+function render(panel,rows){
+  panel.replaceChildren()
+  for(const row of rows){
+    const box=document.createElement('div')
+    box.className=row.failed?'job problem':'job'
+    function add(tag,text){
+      const node=document.createElement(tag)
+      node.textContent=text
+      box.append(node)
+      return node
+    }
+    if(row.progress) add('strong',row.progress+'%')
+    add('span',row.label)
+    if(row.detail) add('small',row.detail)
+    if(row.progress){
+      const bar=add('progress','')
+      bar.setAttribute('aria-label',row.label)
+      bar.max=100
+      bar.value=Number(row.progress)
+    }
+    if(row.meta) add('small',row.meta)
+    panel.append(box)
+  }
+}
+async function refresh(){
+  let data={}
+  try{
+    const response=await fetch('/status',{signal:AbortSignal.timeout(8000)})
+    if(response.status===401){location.replace('/');return}
+    if(response.ok) data=await response.json()
+  }catch{}
+  announce(data.results || [])
+  for(const id of ['automatic','transfers']){
+    const panel=document.getElementById(id)
+    const display=data[id] ?? 'Status unavailable'
+    if(panel.dataset.last===display) continue
+    panel.dataset.last=display
+    render(panel,summary(id,display))
+  }
+  setTimeout(refresh,3000)
+}
+refresh()
+</script>
+<dialog id="power" aria-labelledby="powerTitle">
+<h2 id="powerTitle">System</h2>
+<p id="message" role="status">Reboot or shut down JellyPlex? Either action will interrupt active rips, transfers, and streams.</p>
+<form method="dialog">
+<button autofocus value="cancel">Cancel</button>
+<button value="reboot">Reboot</button>
+<button value="shutdown">Shutdown</button>
+</form>
+</dialog>
+<script nonce="__NONCE__">
+const dialog=document.getElementById('power')
+const message=document.getElementById('message')
+const warning=message.textContent
+document.getElementById('system').onclick=()=>{
+  if(!dialog.querySelector('button:disabled')) message.textContent=warning
+  dialog.showModal()
+}
+dialog.querySelector('form').onsubmit=async event=>{
+  const action=event.submitter?.value
+  if(!action || action==='cancel') return
+  event.preventDefault()
+  const buttons=dialog.querySelectorAll('button')
+  buttons.forEach(button=>button.disabled=true)
+  message.textContent='Sending request…'
+  try{
+    const response=await fetch('/power',{method:'POST',body:new URLSearchParams({action}),signal:AbortSignal.timeout(12000)})
+    if(response.status===401){location.replace('/');return}
+    if(response.status===202){
+      message.textContent=action==='reboot'?'JellyPlex is restarting.':'JellyPlex is shutting down.'
+      return
+    }
+    message.textContent='Request declined. Check the system log before trying again.'
+  }catch{
+    message.textContent='Connection lost. Check the machine before trying again.'
+  }
+  buttons.forEach(button=>button.disabled=false)
+}
+</script>
+<footer>JellyPlex · __MOVIES__</footer>
+<!--END-->
+</main></html>

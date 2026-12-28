@@ -1,0 +1,413 @@
+#!/usr/bin/python -u
+import csv, fcntl, os, re, shutil, signal, subprocess as sp, tempfile, time
+from pathlib import Path
+import runpy
+movie_name = runpy.run_path(str(Path(__file__).with_name("makemkv_name.py")))["movie_name"]
+
+ROOT = Path.home() / "Videos/JellyPlex"
+import sys
+DEV = sys.argv[2] if len(sys.argv)==3 and sys.argv[1]=="--watch" else None
+APP = "MakeMKV Automatic"
+BASE = ["makemkvcon", "-r", "--minlength=0", "--progress=-same"]
+import json
+from collections import deque
+
+snapshot = {}
+panel = os.getenv("MKV_PANEL") if DEV else None
+
+def report(stage=None, **fields):
+    if stage in ("Waiting to scan", "Scanning"):
+        snapshot.clear()
+    if stage:
+        snapshot.update(stage=stage)
+    snapshot.update(fields)
+    if panel:
+        try:
+            tmp = Path(panel + ".tmp")
+            tmp.write_text(json.dumps(snapshot))
+            tmp.replace(panel)
+        except OSError:
+            pass  # Display errors must never interrupt a copy.
+    elif stage or fields.get("message"):
+        print(DEV, stage or "", fields.get("message", ""), fields.get("name", ""))
+
+def clock(seconds):
+    minutes, seconds = divmod(int(max(0, seconds)), 60)
+    return f"{minutes//60}:{minutes%60:02}:{seconds:02}"
+
+def dashboard(states, samples, primary):
+    columns, height = shutil.get_terminal_size()
+    width = max(1, min(90, columns-4))
+    rows = []
+    def row(label="", color="0"):
+        clean = "".join(c if c.isprintable() else " " for c in label)
+        rows.append(f"\033[{color}m  {clean[:width]}\033[0m")
+    row("MakeMKV   /   Automatic     " + time.strftime("%H:%M:%S"), "1;36")
+    try:
+        row(f"Local free   {shutil.disk_usage(ROOT).free/1e9:,.1f} GB    •    Insert a disc to copy its longest title")
+    except OSError:
+        row("Local storage unavailable")
+    if not primary:
+        row("Previous window is handling /dev/sr0 until it closes.", "33")
+    elif not states:
+        row("Waiting for a disc drive…")
+    now = time.monotonic()
+    for dev, state in states.items():
+        stage = state.get("stage", "Starting…")
+        row()
+        row(f"{dev}   •   {stage}    {state.get('name','')}", "1;31" if state.get("error") else "1;36")
+        size = state.get("size", 0)
+        if size:
+            row(f"Title {state['title']}   •   {state['duration'] or 'Unknown duration'}   •   {size/1e9:.2f} GB")
+        if stage in ("Scanning", "Ripping", "Checking duration", "Saved"):
+            fraction = state.get("fraction", 0)
+            length = max(1, width-9)
+            filled = int(length*fraction)
+            row("━"*filled + "·"*(length-filled) + f"  {fraction:5.1%}", "36")
+            elapsed = now-state["start"]
+            if stage == "Ripping":
+                history = samples.setdefault(dev, deque(maxlen=20))
+                if history and history[0][0] < state["start"]:
+                    history.clear()
+                try:
+                    written = sum(f.stat().st_size for f in Path(state["work"]).glob("*.mkv"))
+                except OSError:
+                    written = None
+                rate = eta = "Measuring…"
+                if written is not None:
+                    history.append((now, written))
+                    t, n = history[0]
+                    if now-t >= 2:
+                        speed = max(0, written-n)/(now-t)
+                        rate = f"{speed/1e6:.1f} MB/s"
+                        if speed and fraction:
+                            eta = clock(elapsed*(1-fraction)/fraction)
+                    row(f"Written   {written/1e9:.2f} GB    •    Elapsed   {clock(elapsed)}")
+                row(f"Rip   {rate}    •    ETA   {eta}", "32")
+            elif stage in ("Waiting to scan", "Scanning"):
+                row("Elapsed   " + clock(elapsed))
+        if state.get("message"):
+            row(state["message"], "31" if state.get("error") else "33")
+    if len(rows) > height:
+        rows = [r for r in rows if r != "\033[0m  \033[0m"]
+    if len(rows) > height:
+        rows = rows[:height-1] + ["  Enlarge window for all drives"]
+    return "\033[H" + "\033[K\r\n".join(rows) + "\033[K\033[J"
+
+def draw(workers, current, directory, samples, primary):
+    states = {}
+    for dev in sorted(current & workers.keys()):
+        try:
+            state = json.loads((directory/Path(dev).name).read_text())
+        except (OSError, ValueError):
+            state = {}
+        if workers[dev].poll() is not None:
+            state = dict(stage="Worker stopped. Reconnect drive to retry.", error=True)
+        states[dev] = state
+    print(dashboard(states, samples, primary), end="", flush=True)
+
+def status():
+    # A reconnected drive can appear before the desktop grants access.
+    denied = False
+    while True:
+        try:
+            result = drive_status()
+            if denied: report(message="")
+            return result
+        except PermissionError:
+            if not denied:
+                note("Waiting for drive access. Check permissions if this persists.")
+                denied = True
+            time.sleep(1)
+
+def drive_status():
+    try:
+        fd = os.open(DEV, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            return fcntl.ioctl(fd, 0x5326, 0) # CDROM_DRIVE_STATUS
+        finally:
+            os.close(fd)
+    except (FileNotFoundError, OSError) as e:
+        if isinstance(e, PermissionError):
+            raise
+        return 0
+
+def note(msg):
+    if DEV: report(message=msg)
+    if DEV: msg = f"[{DEV}] {msg}"
+    if not DEV: print(msg)
+    sp.Popen(["notify-send", "-a", APP, "-i", "makemkv", APP, msg])
+
+def run(args, log):
+    pct = -1
+    with sp.Popen(BASE + args, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace") as proc:
+        try:
+            for line in proc.stdout:
+                log.write(line)
+                if line.startswith("PRGV:"):
+                    _, done, total = map(int, line[5:].split(","))
+                    if total and done*1000//total != pct:
+                        pct = done*1000//total
+                        report(fraction=max(0,min(1,done/total)))
+                else:
+                    yield line
+            if proc.wait():
+                raise RuntimeError("MakeMKV stopped with an error")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try: proc.wait(timeout=8)
+                except sp.TimeoutExpired: proc.kill()
+
+
+LONG_TITLE = 20 * 60
+CHOICE_SECONDS = 15
+
+def seconds(duration):
+    return sum(int(v)*60**j for j,v in enumerate(reversed(duration.split(":")))) if duration else 0
+
+def ask_all(name, count, duration):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib
+    dialog = Gtk.MessageDialog(
+        title=APP, text=f"{name} • {DEV}", message_type=Gtk.MessageType.QUESTION)
+    dialog.format_secondary_text(
+        f"Found {count} titles at least {LONG_TITLE//60} minutes long.\n"
+        f"The longest runs {duration}. It will rip automatically in {CHOICE_SECONDS} seconds.")
+    dialog.add_button(f"Rip all {count} long titles", Gtk.ResponseType.YES)
+    default = dialog.add_button("Rip longest title", Gtk.ResponseType.OK)
+    dialog.set_default_response(Gtk.ResponseType.OK)
+    default.grab_focus()
+    timer = GLib.timeout_source_new(CHOICE_SECONDS * 1000)
+    timer.set_callback(lambda *_: dialog.response(Gtk.ResponseType.OK))
+    timer.attach(None)
+    try:
+        return dialog.run() == Gtk.ResponseType.YES
+    finally:
+        timer.destroy()
+        dialog.destroy()
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+
+def select(lines):
+    sizes, durations, name = {}, {}, ""
+    for line in lines:
+        if line.startswith("TINFO:"):
+            i, field, _, value = next(csv.reader([line[6:]], escapechar=chr(92)))
+            if field == "11" and value.isdecimal() and int(value):
+                sizes[int(i)] = int(value)
+            if field == "9": durations[int(i)] = value
+        elif line.startswith("CINFO:2,"):
+            name = next(csv.reader([line[6:]], escapechar=chr(92)))[2]
+    if not sizes: raise RuntimeError("No readable titles found")
+    name = re.sub(r'[^\w .()-]', '_', name).strip(' .')[:80] or 'Disc'
+    titles = [(i, size, durations.get(i, "")) for i, size in sizes.items()]
+    longest = max(titles, key=lambda t: (seconds(t[2]), t[1]))
+    long_titles = [t for t in titles if seconds(t[2]) >= LONG_TITLE]
+    if len(long_titles) > 1:
+        report("Choosing titles", name=name, message=f"{len(long_titles)} long titles found")
+        try:
+            if ask_all(name, len(long_titles), longest[2]):
+                return name, long_titles
+        except (ImportError, ValueError, RuntimeError, OSError) as error:
+            report(message=f"Dialog unavailable ({error}). Ripping longest title.")
+    return name, [longest]
+
+def copy_title(work, log, title, position, count):
+    i, size, duration = title
+    if status()!=4: raise RuntimeError("Disc unavailable")
+    report("Ripping", title=i, duration=duration, size=size, start=time.monotonic(),
+           fraction=0, message=f"Copy {position} of {count}" if count > 1 else "")
+    saved = False
+    for line in run(["mkv","dev:"+DEV,str(i),str(work)], log):
+        if line.startswith("MSG:5036,"): saved = True
+    files = list(work.glob("*.mkv"))
+    if not saved or len(files)!=1: raise RuntimeError("MakeMKV did not confirm a successful copy")
+    report("Checking duration", fraction=1)
+    actual = float(sp.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(files[0])]))
+    expected = seconds(duration)
+    if not actual > 0 or (expected and abs(actual-expected)>max(5,expected*.01)):
+        raise RuntimeError("Output duration check failed")
+    # Keep verified copies separate from MakeMKV's next output.
+    files[0].rename(work/f".verified-{i}")
+
+def rip():
+    report("Waiting to scan")
+    with shared_lock(".scan.lock"):
+        if status()!=4: return
+        work = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=ROOT))
+        report("Scanning", work=str(work), start=time.monotonic())
+        with (work/"rip.log").open("w", buffering=1) as log:
+            # Consume the entire MakeMKV process before releasing the scan lock.
+            lines = list(run(["info","dev:"+DEV], log))
+    with (work/"rip.log").open("a", buffering=1) as log:
+        name, titles = select(lines)
+        report("Preparing", name=name, message="")
+        reserve(work, sum(t[1] for t in titles))
+        for position, title in enumerate(titles, 1):
+            copy_title(work, log, title, position, len(titles))
+    with shared_lock():
+        (work/".reserved").unlink()
+        target = ROOT/name
+        n = 1
+        while target.exists() or target.is_symlink():
+            n += 1
+            target = ROOT/f"{name} ({n})"
+        filename = movie_name(target.name)
+        for i, _, _ in titles:
+            output = filename if len(titles)==1 else f"{Path(filename).stem} - Title {i:02}.mkv"
+            (work/f".verified-{i}").rename(work/output)
+        work.rename(target)
+    try:
+        finish(target)
+    except Exception as error:
+        report("Saved", error=True, message=f"Post-copy action failed: {error}")
+
+def finish(target):
+    report("Saved", name=target.name)
+    if sp.run(["eject",DEV]).returncode:
+        note("Copy verified. Please eject manually.")
+    else: note(f"Saved {target.name}. Disc ejected.")
+    report(message=snapshot.get("message","") + " Queued for transfer.")
+    sp.run(["systemctl","--user","start","--no-block","makemkv-transfer.service"])
+
+from contextlib import contextmanager
+
+@contextmanager
+def shared_lock(filename=".allocation.lock"):
+    with (ROOT/filename).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+# Hold the reservation open for the copy. A crashed worker releases its lock.
+def reserve(work, size):
+    global reservation
+    with shared_lock():
+        free = shutil.disk_usage(ROOT).free
+        for path in ROOT.glob(".incomplete-*/.reserved"):
+            with path.open() as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    written = sum(f.stat().st_blocks*512 for f in path.parent.iterdir() if f.suffix == ".mkv" or f.name.startswith(".verified-"))
+                    free -= max(0, int(other.read()) - written)
+        if free < size + 2**30:
+            raise RuntimeError("Insufficient space for concurrent copies and 1 GiB reserve")
+        reservation = (work/".reserved").open("w")
+        fcntl.flock(reservation, fcntl.LOCK_EX)
+        reservation.write(str(size))
+        reservation.flush()
+
+ALERT = Path.home()/".local/share/makemkv-automatic/sad-trombone.wav"
+
+def failed(error):
+    report("Failed", error=True, message=f"Rip failed: {error}")
+    try:
+        if ALERT.is_file(): sp.run(["pw-play", str(ALERT)], check=True, timeout=8)
+    except (OSError, sp.SubprocessError) as exc:
+        print(DEV, "Alert playback failed:", exc)
+    try:
+        sp.run(["eject", DEV], check=True, timeout=20)
+        result = "Disc ejected. Reinsert to retry."
+    except (OSError, sp.SubprocessError) as exc:
+        print(DEV, "Eject failed:", exc)
+        result = "Please eject manually and reinsert to retry."
+    try:
+        note(f"Rip failed: {error}. {result}")
+    except OSError as exc:
+        print(DEV, "Notification failed:", exc)
+
+def watch(armed):
+    global reservation
+    report("Waiting for disc")
+    if not armed:
+        armed = status()!=4
+        if not armed: report(message="Disc already present. Eject and reinsert to process it.")
+    while Path(DEV).exists():
+        state = status()
+        if state in (1,2):
+            if not armed and not snapshot.get("name") and not snapshot.get("error"):
+                report(message="")
+            armed=True
+        if armed and state==4:
+            armed=False
+            time.sleep(3)
+            reservation = None
+            try:
+                if status()==4: rip()
+            except Exception as e:
+                failed(e)
+            finally:
+                if reservation: reservation.close()
+            report("Waiting for next disc")
+        time.sleep(1)
+
+def devices():
+    return {str(p) for p in Path("/dev").glob("sr*") if re.fullmatch(r"sr[0-9]+",p.name) and p.is_block_device()}
+
+def acquire(lock):
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError: return False
+    return True
+
+def supervise(directory):
+    ROOT.mkdir(parents=True,exist_ok=True)
+    if DEV:
+        armed = os.environ.get("NEW_DRIVE") == "1"
+        # An explicit retry applies only to this supervisor and drive.
+        retry = ROOT / f".retry-{os.getppid()}-{Path(DEV).name}"
+        try:
+            retry.unlink()
+            armed = True
+        except FileNotFoundError:
+            pass
+        watch(armed)
+        return
+    with (ROOT/".multidrive.lock").open("a") as lock, (ROOT/".automatic.lock").open("a") as legacy:
+        if not acquire(lock):
+            note("Already running.")
+            return
+        primary = acquire(legacy)
+        live = sys.stdout.isatty()
+        samples = {}
+        if not live and not primary: print("Previous window is handling /dev/sr0 until it closes.")
+        if not live: print("Insert discs to copy their longest titles. Close this window to stop.")
+        workers = {}
+        previous = devices()
+        try:
+            if live: print("\033[?1049h\033[?25l", end="")
+            while True:
+                current = devices()
+                primary = primary or acquire(legacy)
+                for dev in sorted(current):
+                    if dev == "/dev/sr0" and not primary: continue
+                    if dev in workers:
+                        if workers[dev].poll() is None: continue
+                        if workers[dev].returncode and dev in previous: continue
+                    env = dict(os.environ, NEW_DRIVE=str(int(dev not in previous)))
+                    if live:
+                        path = directory/Path(dev).name
+                        path.unlink(missing_ok=True)
+                        env["MKV_PANEL"] = str(path)
+                    workers[dev] = sp.Popen([sys.executable,"-u",__file__,"--watch",dev],
+                        env=env, stdout=sp.DEVNULL if live else None, stderr=sp.STDOUT)
+                if live: draw(workers, current, directory, samples, primary)
+                previous = current
+                time.sleep(1)
+        finally:
+            if live: print("\033[?25h\033[?1049l", end="", flush=True)
+            for worker in workers.values():
+                if worker.poll() is None: worker.terminate()
+            for worker in workers.values(): worker.wait()
+
+def main():
+    if DEV:
+        return supervise(None)
+    with tempfile.TemporaryDirectory(prefix="makemkv-") as directory:
+        supervise(Path(directory))
+
+def stop(*args): raise SystemExit
+if __name__=="__main__":
+    for sig in (signal.SIGHUP,signal.SIGTERM,signal.SIGINT): signal.signal(sig,stop)
+    main()

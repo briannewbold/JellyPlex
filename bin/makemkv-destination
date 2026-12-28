@@ -1,0 +1,29 @@
+#!/usr/bin/python
+import runpy
+import subprocess
+import tempfile
+from pathlib import Path
+
+cfg = runpy.run_path(str(Path(__file__).with_name("makemkv-transfer")))
+print("\n  MakeMKV  /  Transfer destination\n")
+for number, (key, (label, location)) in enumerate(cfg["choices"].items(), 1):
+    mark = "  (selected)" if key == cfg["selected"] else ""
+    print(f"  {number}   {label}{mark}\n      {location}\n")
+print("  Applies to queued and future movies. Active runs finish as started.")
+print("  The original is removed after verification at the chosen location.\n")
+while True:
+    answer = input("  Choose a listed number, or Enter to cancel: ").strip()
+    if not answer or answer.lower() == "q":
+        raise SystemExit
+    if answer.isdecimal() and 1 <= int(answer) <= len(cfg["choices"]):
+        break
+key = list(cfg["choices"])[int(answer)-1]
+path = cfg["preference"]
+path.parent.mkdir(parents=True, exist_ok=True)
+with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+    f.write(key + "\n")
+Path(f.name).replace(path)
+print("  Saved:", cfg["choices"][key][0])
+if key == "smb":
+    raise SystemExit(subprocess.call([str(Path(__file__).with_name("makemkv-connect"))]))
+subprocess.run(["systemctl","--user","start","--no-block","makemkv-transfer.service"], check=True)

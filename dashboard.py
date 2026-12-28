@@ -1,0 +1,147 @@
+import asyncio, ipaddress, secrets, ssl, time
+from collections import deque
+from pathlib import Path
+import pam, json
+from aiohttp import web, ClientSession, UnixConnector, WSMsgType
+
+import html, os, pwd
+
+settings = json.loads(Path('/etc/jellyplex/settings.json').read_text())
+user = pwd.getpwuid(os.getuid()).pw_name
+page = Path(__file__).with_name('index.html').read_text()
+head, rest = page.split('<!--LOGIN-->')
+login, rest = rest.split('<!--HOME-->')
+home, foot = rest.split('<!--END-->')
+if not settings['terminal']:
+    home = ''.join(line for line in home.splitlines(True) if '<a href="/agent/"' not in line)
+if not settings['power']:
+    home = home[:home.index('<dialog')] + home[home.index('<footer>'):]
+sessions = {}
+attempts = deque()
+networks = [ipaddress.ip_network('127.0.0.1/32')]
+if settings['lan']:
+    networks.append(ipaddress.ip_network(settings['lan']))
+cookie = '__Host-jellyplex'
+def allowed(ip):
+    return any(ipaddress.ip_address(ip) in n for n in networks)
+
+def valid(key, ip):
+    addr, expiry = sessions.get(key, (None,0))
+    return addr == ip and expiry > time.monotonic()
+
+async def terminal(req, key):
+    headers = {'Host':req.host}
+    async with ClientSession(connector=UnixConnector(path='/run/jellyplex/terminal.sock')) as client:
+        url = 'http://localhost'+req.path
+        if req.path != '/agent/ws':
+            async with client.get(url, headers=headers,allow_redirects=False) as response:
+                return web.Response(status=response.status,body=await response.read(),
+                    headers={'Content-Type':response.headers.get('Content-Type','application/octet-stream'),'Cache-Control':'no-store','X-Frame-Options':'DENY'})
+        async with client.ws_connect(url, protocols=['tty'],headers=headers) as backend:
+            browser = web.WebSocketResponse(protocols=['tty'])
+            await browser.prepare(req)
+            async def pump(src,dst):
+                async for msg in src:
+                    if not valid(key,req.remote): break
+                    if msg.type == WSMsgType.BINARY: await dst.send_bytes(msg.data)
+                    elif msg.type == WSMsgType.TEXT: await dst.send_str(msg.data)
+                    else: break
+            async def expiry():
+                while valid(key,req.remote): await asyncio.sleep(2)
+            jobs=[asyncio.create_task(x) for x in (pump(browser,backend),pump(backend,browser),expiry())]
+            try:
+                await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for job in jobs: job.cancel()
+                await asyncio.gather(*jobs,return_exceptions=True)
+                await browser.close()
+            return browser
+
+POWER = {'reboot': 'Reboot', 'shutdown': 'PowerOff'}
+
+async def login_manager(method, *args):
+    proc = await asyncio.create_subprocess_exec(
+        '/usr/bin/busctl', '--timeout=8s', '--allow-interactive-authorization=no',
+        'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
+        'org.freedesktop.login1.Manager', method, *args, stdout=asyncio.subprocess.PIPE)
+    output, _ = await proc.communicate()
+    return proc.returncode, output.strip()
+
+async def check_power(app):
+    for method in POWER.values():
+        code, output = await login_manager('Can' + method)
+        print('Can' + method, output.decode(), flush=True)
+
+async def handle(req):
+    ip=req.remote
+    if not allowed(ip): raise web.HTTPForbidden()
+    host=req.host.split(':')[0].lower()
+    if host not in ('localhost',req.transport.get_extra_info('sockname')[0]):
+        raise web.HTTPForbidden()
+    if req.method=='POST' or req.path=='/agent/ws':
+        if req.headers.get('Origin') != 'https://'+req.host: raise web.HTTPForbidden()
+    key=req.cookies.get(cookie,'')
+    now=time.monotonic()
+    for old,(_,end) in list(sessions.items()):
+        if end<=now: sessions.pop(old,None)
+    error=''
+    if req.method=='POST':
+        if req.path == '/power' and settings['power']:
+            if not valid(key, ip): raise web.HTTPUnauthorized()
+            action = (await req.post()).get('action')
+            if not isinstance(action, str) or action not in POWER:
+                raise web.HTTPBadRequest()
+            code, _ = await login_manager(POWER[action], 'b', 'false')
+            if code: raise web.HTTPServiceUnavailable()
+            return web.Response(status=202)
+        if req.path=='/logout':
+            sessions.pop(key,None)
+            response=web.HTTPSeeOther('/')
+            response.del_cookie(cookie,path='/',secure=True)
+            raise response
+        if req.path!='/login': raise web.HTTPNotFound()
+        while attempts and attempts[0]<now-60: attempts.popleft()
+        if len(attempts)>=5: raise web.HTTPTooManyRequests(text='Wait a minute and try again.')
+        attempts.append(now)
+        password=(await req.post()).get('password','')
+        if isinstance(password,str) and password and '\0' not in password and await asyncio.to_thread(pam.pam().authenticate,user,password,service='jellyplex'):
+            sessions.pop(key,None)
+            key=secrets.token_urlsafe(32)
+            sessions[key]=(ip,now+3600)
+            response=web.HTTPSeeOther('/')
+            response.set_cookie(cookie,key,secure=True,httponly=True,samesite='Strict',max_age=3600)
+            raise response
+        error='<p>Sign-in failed.</p>'
+    elif req.method!='GET': raise web.HTTPMethodNotAllowed(req.method,['GET','POST'])
+    signed=valid(key,ip)
+    if req.path == '/status':
+        if not signed: raise web.HTTPUnauthorized()
+        result = {}
+        for name in ('automatic', 'transfers', 'results'):
+            path = Path('/run/jellyplex') / (name + '.json')
+            try:
+                stamp, display = json.loads(path.read_text())
+                if 0 <= time.monotonic() - stamp < 15:
+                    result[name] = display
+            except (OSError, ValueError, TypeError):
+                pass
+        return web.json_response(result, headers={'Cache-Control':'no-store'})
+    if settings['terminal'] and req.path in ('/agent/','/agent/token','/agent/ws'):
+        if not signed: raise web.HTTPUnauthorized(text='Sign in at the dashboard first.')
+        return await terminal(req,key)
+    if req.path not in ('/','/login'): raise web.HTTPNotFound()
+    account='<button id="system">System</button><form method="post" action="/logout"><button>Sign out</button></form>' if signed else ''
+    if not settings['power']:
+        account = account.replace('<button id="system">System</button>', '')
+    body=head.replace('__ACCOUNT__',account)+(home if signed else login)+foot
+    nonce=secrets.token_urlsafe(24)
+    return web.Response(text=body.replace("__USER__",html.escape(user)).replace("__MOVIES__",html.escape(settings["movies"])).replace("__NONCE__",nonce).replace("__OPENED__",str(now)).replace('__HOST__',host).replace('__ERROR__',error),content_type='text/html',
+        headers={'Cache-Control':'no-store','Referrer-Policy':'same-origin','Content-Security-Policy':f"default-src 'none'; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
+
+if __name__=='__main__':
+    app=web.Application(client_max_size=4096)
+    if settings["power"]: app.on_startup.append(check_power)
+    app.router.add_route('*','/{path:.*}',handle)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain('/etc/jellyplex/server.crt','/etc/jellyplex/server.key')
+    web.run_app(app,host='0.0.0.0' if settings['lan'] else '127.0.0.1',port=8443,ssl_context=ctx,access_log=None)

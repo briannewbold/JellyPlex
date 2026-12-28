@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for completed MakeMKV movies
+[Timer]
+OnStartupSec=15
+OnUnitInactiveSec=45
+AccuracySec=5
+[Install]
+WantedBy=timers.target

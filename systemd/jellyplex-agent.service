@@ -1,0 +1,16 @@
+[Unit]
+Description=JellyPlex private Codex terminal
+After=jellyplex.service
+PartOf=jellyplex.service
+
+[Service]
+User=@USER@
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@UID@/bus
+Environment=PATH=@HOME@/.local/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin
+WorkingDirectory=@HOME@
+ExecStart=/usr/bin/ttyd -i /run/jellyplex/terminal.sock -W -b /agent -m 3 -t disableReconnect=true /usr/bin/omarchy-agent-account-exec codex
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=jellyplex.service

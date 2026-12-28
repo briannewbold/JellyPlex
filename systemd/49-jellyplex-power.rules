@@ -1,0 +1,6 @@
+polkit.addRule(function(action, subject) {
+    if (subject.user === "@USER@" && subject.system_unit === "jellyplex.service" &&
+        /^org\.freedesktop\.login1\.(reboot|power-off)(-multiple-sessions)?$/.test(action.id)) {
+        return polkit.Result.YES;
+    }
+});

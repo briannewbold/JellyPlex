@@ -1,0 +1,27 @@
+#!/usr/bin/python
+import runpy, subprocess, sys
+from pathlib import Path
+
+config = runpy.run_path(str(Path(__file__).with_name('makemkv-transfer')))
+if not config['uri']: sys.exit('Configure SMB with install.sh first.')
+remote = config['smb']
+if not remote.is_dir():
+    import gi
+    gi.require_version('Gtk', '4.0')
+    from gi.repository import Gio, GLib, Gtk
+    Gtk.init()
+    loop = GLib.MainLoop()
+    operation = Gtk.MountOperation.new(None)
+    def finished(folder, result):
+        try:
+            folder.mount_enclosing_volume_finish(result)
+        except GLib.Error as error:
+            print(error.message, file=sys.stderr)
+        finally:
+            loop.quit()
+    folder = Gio.File.new_for_uri(config['uri'])
+    folder.mount_enclosing_volume(Gio.MountMountFlags.NONE, operation, None, finished)
+    loop.run()
+if not remote.is_dir():
+    sys.exit('SMB share unavailable')
+subprocess.run(['systemctl','--user','start','--no-block','makemkv-transfer.service'], check=True)

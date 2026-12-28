@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+bash -n install.sh
+python -m py_compile *.py bin/*.py bin/makemkv-*
+python test_package.py
+python test_results.py
+(cd bin && python test_dashboard.py)
+node test_cards.js
+node test_notifications.js
+echo 'Tests passed.'
