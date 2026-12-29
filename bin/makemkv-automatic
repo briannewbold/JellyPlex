@@ -39,6 +39,47 @@ def clock(seconds):
     minutes, seconds = divmod(int(max(0, seconds)), 60)
     return f"{minutes//60}:{minutes%60:02}:{seconds:02}"
 
+def iso_progress(mapfile, size, retry=False, start=None):
+    # ddrescue skips damaged ranges, so even a full-length ISO can have holes.
+    try:
+        blocks = 0
+        written = untried = 0
+        started = None
+        with mapfile.open() as stream:
+            for line in stream:
+                if start is None and line.startswith("# Start time:"):
+                    started = time.mktime(time.strptime(line.split(":", 1)[1].strip(), "%Y-%m-%d %H:%M:%S"))
+                if line.startswith("#") or not line.strip():
+                    continue
+                pos, length, status = line.split()
+                if status not in ("+", "?", "*", "/", "-"):
+                    continue  # current position and pass number
+                if int(pos, 0) != blocks:
+                    return {}
+                count = int(length, 0)
+                blocks += count
+                if status == "+":
+                    written += count
+                elif status == "?":
+                    untried += count
+        if blocks != size or not size:
+            return {}  # Ignore a partially rewritten map.
+        elapsed = max(0, time.monotonic() - start) if start is not None else max(0, time.time() - started) if started else 0
+        rate = written / elapsed if elapsed and not retry else 0
+        unread = size - written
+        if retry or not untried:
+            detail = f"{unread/1e6:,.2f} MB unread" if unread else "ISO complete"
+            if unread:
+                detail += "   •   ETA unknown"
+        else:
+            eta = clock(elapsed * untried / (size - untried)) if elapsed and size > untried else "Measuring…"
+            detail = f"Avg {rate/1e6:.2f} MB/s   •   First pass ETA {eta}"
+        return dict(isoTotal=size, written=written, fraction=written/size,
+                    isoStats=f"{written/1e9:.2f} of {size/1e9:.2f} GB written   •   {clock(elapsed)} elapsed",
+                    isoDetail=detail)
+    except (OSError, ValueError, OverflowError):
+        return {}
+
 def dashboard(states, samples, primary, terminal=False):
     columns, height = shutil.get_terminal_size()
     width = max(1, min(90, columns-4))
@@ -54,6 +95,8 @@ def dashboard(states, samples, primary, terminal=False):
         action = "Disable" if rerip == "enabled" else "Enable"
         row(f"Mode:   {current.title():<10} [M] Switch to {other} for new scans", "1;32")
         row(f"Re-rip: {rerip.title():<10} [R] {action} re-rip for new scans", "1;32")
+        recovery = "On" if mode['read_recovery']() == "enabled" else "Off"
+        row(f"Recovery: {recovery:<8} [I] Toggle ISO before ripping", "1;32")
         hint = "All titles over 14 min" if current == 'episodes' else "Longest title • Optional multi-title prompt"
     except (OSError, ValueError):
         row("Cannot read rip mode. Check /var/lib/jellyplex.", "31")
@@ -67,12 +110,17 @@ def dashboard(states, samples, primary, terminal=False):
     elif not states:
         row("Waiting for a disc drive…")
     now = time.monotonic()
+    first_prompt = True
     for dev, state in states.items():
         stage = state.get("stage", "Starting…")
         row()
         heading = stage
         counter = ""
         message = state.get("message", "")
+        if stage == "Rescue?":
+            if first_prompt and terminal:
+                message = "[Y] Recover  [N] Eject   " + message
+            first_prompt = False
         if stage in ("Ripping", "Checking duration"):
             # Older workers report the ordinal only in their status message.
             legacy = re.fullmatch(r"Copy (\d+) of (\d+)", message)
@@ -88,11 +136,17 @@ def dashboard(states, samples, primary, terminal=False):
             title = f"Title {counter}" if counter else f"Title {state['title']}"
             disc_id = f"   •   Title ID {state['title']}" if counter else ""
             row(f"{title}   •   {state['duration'] or 'Unknown duration'}   •   {size/1e9:.2f} GB{disc_id}")
-        if stage in ("Scanning", "Ripping", "Checking duration", "Saved"):
+        imaging = stage == "Recovering disc" and state.get("isoTotal")
+        if imaging or stage in ("Scanning", "Ripping", "Checking duration", "Saved"):
             fraction = state.get("fraction", 0)
             length = max(1, width-9)
             filled = int(length*fraction)
             row("━"*filled + "·"*(length-filled) + f"  {fraction:5.1%}", "36")
+            if imaging:
+                row(message)
+                row(state["isoStats"])
+                row(state["isoDetail"], "32")
+                continue
             elapsed = now-state["start"]
             if stage == "Ripping":
                 history = samples.setdefault(dev, deque(maxlen=20))
@@ -134,6 +188,8 @@ def draw(workers, current, directory, samples, primary):
             state = dict(stage="Worker stopped. Reconnect drive to retry.", error=True)
         states[dev] = state
     print(dashboard(states, samples, primary, terminal=True), end="", flush=True)
+    return next((state["request"] for state in states.values()
+                 if state.get("stage") == "Rescue?" and state.get("request")), None)
 
 def status():
     # A reconnected drive can appear before the desktop grants access.
@@ -306,13 +362,13 @@ def choose(name, titles, scan_mode):
             report(message=f"Dialog unavailable ({error}). Ripping longest title.")
     return name, [longest]
 
-def copy_title(work, log, title, position, count):
+def copy_title(work, log, title, position, count, source=None):
     i, size, duration = title
-    if status()!=4: raise RuntimeError("Disc unavailable")
+    if not (source or "").startswith("iso:") and status()!=4: raise RuntimeError("Disc unavailable")
     report("Ripping", title=i, duration=duration, size=size, start=time.monotonic(),
            fraction=0, position=position, count=count, message=f"Copy {position} of {count}" if count > 1 else "")
     saved = False
-    for line in run(["mkv","dev:"+DEV,str(i),str(work)], log):
+    for line in run(["mkv",source or "dev:"+DEV,str(i),str(work)], log):
         if line.startswith("MSG:5036,"): saved = True
     files = list(work.glob("*.mkv"))
     if not saved or len(files)!=1: raise RuntimeError("MakeMKV did not confirm a successful copy")
@@ -324,18 +380,19 @@ def copy_title(work, log, title, position, count):
     # Keep verified copies separate from MakeMKV's next output.
     files[0].rename(work/f".verified-{i}")
 
-def rip():
+def rip(image=None, scan_mode=None):
+    source = "iso:" + str(image) if image else "dev:" + DEV
     report("Waiting to scan")
     with shared_lock(".scan.lock"):
-        if status()!=4: return
-        scan_mode = mode["read"]()
+        if not image and status()!=4: return
+        scan_mode = scan_mode or mode["read"]()
         auto_repeat = mode["read_rerip"]() == "enabled"
         work = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=ROOT))
-        report("Scanning", work=str(work), start=time.monotonic())
+        report("Scanning", scan_mode=scan_mode, work=str(work), start=time.monotonic())
         with (work/"rip.log").open("w", buffering=1) as log:
             log.write(f"MakeMKV Automatic mode={scan_mode}\n")
             # Consume the entire MakeMKV process before releasing the scan lock.
-            lines = list(run(["info","dev:"+DEV], log))
+            lines = list(run(["info",source], log))
     with (work/"rip.log").open("a", buffering=1) as log:
         name, scanned = scan_titles(lines)
         repeat = previously_ripped(name, scanned)
@@ -367,7 +424,7 @@ def rip():
         report("Preparing", name=name, message="")
         reserve(work, sum(t[1] for t in titles))
         for position, title in enumerate(titles, 1):
-            copy_title(work, log, title, position, len(titles))
+            copy_title(work, log, title, position, len(titles), source)
             log.write(f"Automatic verified title={title[0]}\n")
     with shared_lock():
         (work/".reserved").unlink()
@@ -412,7 +469,7 @@ def reserve(work, size):
                 try:
                     fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    written = sum(f.stat().st_blocks*512 for f in path.parent.iterdir() if f.suffix == ".mkv" or f.name.startswith(".verified-"))
+                    written = sum(f.stat().st_blocks*512 for f in path.parent.iterdir() if f.suffix in (".mkv", ".iso") or f.name.startswith(".verified-"))
                     free -= max(0, int(other.read()) - written)
         if free < size + 2**30:
             raise RuntimeError("Insufficient space for concurrent copies and 1 GiB reserve")
@@ -422,6 +479,73 @@ def reserve(work, size):
         reservation.flush()
 
 ALERT = Path.home()/".local/share/makemkv-automatic/sad-trombone.wav"
+
+def ask_rescue(error):
+    name = snapshot.get("name", "")
+    with mode["rescue_request"](DEV, name) as (token, deadline):
+        last = None
+        while True:
+            item = mode["rescue_state"](token)
+            if not item or item["choice"]:
+                return bool(item and item["choice"] == "yes")
+            if item["remaining"] <= 0:
+                return False
+            left = int(item["remaining"] + .999)
+            if left != last:
+                report("Rescue?", request=token, size=0,
+                       message=f"Eject in {left}s. Rip failed: {error}")
+                last = left
+                if drive_status() != 4:
+                    return False
+            time.sleep(.2)
+
+def disc_bytes():
+    return int(Path("/sys/class/block", Path(DEV).name, "size").read_text()) * 512
+
+def rescue(scan_mode=None):
+    if status() != 4:
+        raise RuntimeError("Disc unavailable")
+    if not shutil.which("ddrescue"):
+        raise RuntimeError("Install GNU ddrescue to recover discs")
+    report("Recovering disc", request=None, size=0, fraction=0, error=False, message="Creating temporary ISO")
+    with tempfile.TemporaryDirectory(prefix=".incomplete-rescue-", dir=ROOT) as directory:
+        image = Path(directory)/"disc.iso"
+        mapfile = Path(directory)/"disc.map"
+        size = disc_bytes()
+        if not size:
+            raise RuntimeError("Unknown disc size")
+        reserve(image.parent, size)
+        try:
+            start = time.monotonic()
+            for option, message in (("-n", "Creating temporary ISO"),
+                                    ("-r2", "Retrying unreadable sectors")):
+                report(message=message)
+                with sp.Popen(["ddrescue", "-q", "--mapfile-interval=2", "-b", "2048", option, DEV,
+                               str(image), str(mapfile)]) as proc:
+                    try:
+                        while True:
+                            try:
+                                code = proc.wait(timeout=2)
+                            except sp.TimeoutExpired:
+                                code = None
+                            progress = iso_progress(mapfile, size, option == "-r2", start)
+                            if progress:
+                                report(**progress)
+                            if code is not None:
+                                if code:
+                                    raise RuntimeError("ddrescue failed to image disc")
+                                break
+                    finally:
+                        if proc.poll() is None:
+                            proc.terminate()
+                            try: proc.wait(timeout=8)
+                            except sp.TimeoutExpired: proc.kill()
+        finally:
+            reservation.close()
+            (image.parent/".reserved").unlink(missing_ok=True)
+        if not image.stat().st_blocks:
+            raise RuntimeError("No readable data recovered")
+        rip(image, scan_mode)
 
 def failed(error):
     report("Failed", error=True, message=f"Rip failed: {error}")
@@ -457,9 +581,28 @@ def watch(armed):
             time.sleep(3)
             reservation = None
             try:
-                if status()==4: rip()
+                if status()==4:
+                    snapshot.clear()
+                    if mode['read_recovery']() == 'enabled':
+                        try:
+                            rescue(mode['read']())
+                        except Exception as error:
+                            failed(f"Recovery failed: {error}")
+                    else:
+                        rip()
             except Exception as e:
-                failed(e)
+                if reservation:
+                    reservation.close()
+                    reservation = None
+                try:
+                    if (snapshot.get("stage") in ("Scanning", "Ripping", "Checking duration")
+                            and isinstance(e, (RuntimeError, sp.CalledProcessError))
+                            and drive_status() == 4 and ask_rescue(e)):
+                        rescue(snapshot.get("scan_mode"))
+                    else:
+                        failed(e)
+                except Exception as recovery_error:
+                    failed(f"Recovery failed: {recovery_error}")
             finally:
                 if reservation: reservation.close()
             report("Waiting for next disc")
@@ -511,13 +654,13 @@ def supervise(directory):
                         if workers[dev].poll() is None: continue
                         if workers[dev].returncode and dev in previous: continue
                     env = dict(os.environ, NEW_DRIVE=str(int(dev not in previous)))
-                    if live:
+                    if live or os.getenv("MKV_HEADLESS"):
                         path = directory/Path(dev).name
                         path.unlink(missing_ok=True)
                         env["MKV_PANEL"] = str(path)
                     workers[dev] = sp.Popen([sys.executable,"-u",__file__,"--watch",dev],
                         env=env, stdout=sp.DEVNULL if live else None, stderr=sp.STDOUT)
-                if live: draw(workers, current, directory, samples, primary)
+                if live: pending = draw(workers, current, directory, samples, primary)
                 previous = current
                 if not keyboard:
                     time.sleep(1)
@@ -525,7 +668,14 @@ def supervise(directory):
                     key = os.read(sys.stdin.fileno(), 64)
                     if not key:
                         break
-                    if key.lower() == b'r':
+                    if pending and key.lower() in (b'y', b'n'):
+                        mode['rescue_state'](pending, 'yes' if key.lower()==b'y' else 'no')
+                    elif key.lower() == b'i':
+                        try:
+                            mode['save_recovery']('disabled' if mode['read_recovery']() == 'enabled' else 'enabled')
+                        except (OSError, ValueError) as exc:
+                            note(f"Could not switch recovery: {exc}")
+                    elif key.lower() == b'r':
                         try:
                             mode['save_rerip']('disabled' if mode['read_rerip']() == 'enabled' else 'enabled')
                         except (OSError, ValueError) as exc:

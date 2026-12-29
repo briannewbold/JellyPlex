@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import tempfile
 from unittest.mock import patch
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from configure import settings, dashboard_hash
 import secrets
@@ -33,6 +34,21 @@ async def dashboard(cfg):
     app['sessions']['test'] = ('127.0.0.1', float('inf'))
     req = make_mocked_request('GET','/',headers={'Host':'localhost:8443','Cookie':'__Host-jellyplex=test'})
     req._cache['remote'] = '127.0.0.1'
+    post = make_mocked_request('POST','/eject',headers={
+        'Host':'localhost:8443','Origin':'https://localhost:8443','Cookie':'__Host-jellyplex=test'})
+    post._cache['remote'] = '127.0.0.1'
+    with patch('asyncio.to_thread', side_effect=lambda fn,*args,**kwargs: fn(*args,**kwargs)), patch.object(Path,'is_block_device',return_value=True), patch('subprocess.run') as run:
+        post._post = {'drive':'/dev/sda'}
+        try:
+            await app['handle'](post)
+        except web.HTTPBadRequest:
+            pass
+        else:
+            raise AssertionError('Accepted a non-optical drive')
+        run.assert_not_called()
+        post._post = {'drive':'/dev/sr3'}
+        assert (await app['handle'](post)).status == 204
+        run.assert_called_once_with(['/usr/bin/eject','/dev/sr3'],check=True,timeout=20)
     page = (await app['handle'](req)).text
     assert ('href="/agent/"' in page) == cfg['terminal']
     assert ('id="system"' in page) == cfg['power']

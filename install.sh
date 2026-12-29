@@ -61,7 +61,7 @@ cat "$tmp/settings.json"
 for file in systemd/*; do
   sed "s|@USER@|$user|g;s|@HOME@|$HOME|g;s|@UID@|$UID|g" "$file" > "$tmp/${file##*/}"
 done
-packages=(ffmpeg python-aiohttp libnotify psmisc util-linux acl openssl foot gvfs-smb python-gobject gtk3 gtk4 curl base-devel)
+packages=(ddrescue ffmpeg python-aiohttp libnotify psmisc util-linux acl openssl foot gvfs-smb python-gobject gtk3 gtk4 curl base-devel)
 aur=(makemkv)
 services=()
 if [[ $plex == yes ]]; then

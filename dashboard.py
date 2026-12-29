@@ -1,3 +1,4 @@
+import re, subprocess
 import asyncio, ipaddress, secrets, ssl, time
 from collections import deque
 from pathlib import Path
@@ -103,10 +104,34 @@ async def handle(req):
         if end<=now: sessions.pop(old,None)
     error=''
     if req.method=='POST':
-        if req.path in ('/mode','/rerip'):
+        if req.path == '/rescue':
+            if not valid(key, ip): raise web.HTTPUnauthorized()
+            form = await req.post()
+            answer = form.get('answer')
+            if answer not in ('yes', 'no'): raise web.HTTPBadRequest()
+            if not mode['rescue_state'](form.get('token'), answer):
+                raise web.HTTPConflict()
+            return web.Response(status=204)
+        if req.path == '/eject':
+            if not valid(key, ip): raise web.HTTPUnauthorized()
+            drive = (await req.post()).get('drive')
+            if not isinstance(drive, str) or not re.fullmatch(r'/dev/sr[0-9]+', drive):
+                raise web.HTTPBadRequest()
+            if not Path(drive).is_block_device():
+                raise web.HTTPNotFound()
+            try:
+                await asyncio.to_thread(subprocess.run, ['/usr/bin/eject', drive], check=True, timeout=20)
+            except (OSError, subprocess.SubprocessError):
+                raise web.HTTPServiceUnavailable()
+            return web.Response(status=204)
+        if req.path in ('/mode','/rerip','/recovery'):
             if not valid(key, ip): raise web.HTTPUnauthorized()
             field = req.path[1:]
-            options, save = (mode['RERIP_MODES'], mode['save_rerip']) if field == 'rerip' else (mode['MODES'], mode['save'])
+            options, save = {
+                'mode': (mode['MODES'], mode['save']),
+                'rerip': (mode['RERIP_MODES'], mode['save_rerip']),
+                'recovery': (mode['RERIP_MODES'], mode['save_recovery']),
+            }[field]
             selected = (await req.post()).get(field)
             if selected not in options: raise web.HTTPBadRequest()
             try:
@@ -144,7 +169,7 @@ async def handle(req):
     signed=valid(key,ip)
     if req.path == '/status':
         if not signed: raise web.HTTPUnauthorized()
-        result = {}
+        result = {'rescues': mode['pending_rescues']()}
         try:
             result['mode'] = mode['read']()
         except (OSError, ValueError):
@@ -153,6 +178,10 @@ async def handle(req):
             result['rerip'] = mode['read_rerip']()
         except (OSError, ValueError):
             result['rerip'] = None
+        try:
+            result['recovery'] = mode['read_recovery']()
+        except (OSError, ValueError):
+            result['recovery'] = None
         for name in ('automatic', 'transfers', 'results'):
             path = Path('/run/jellyplex') / (name + '.json')
             try:

@@ -40,7 +40,7 @@ async def dashboard(path):
             '/status' if value is None else '/'+field,
             headers={'Host':'localhost','Origin':origin,'Cookie':app['cookie']+'='+key})
         req._cache['remote'] = '127.0.0.1'
-        req.post = AsyncMock(return_value={field:value})
+        req.post = AsyncMock(return_value=value if isinstance(value,dict) else {field:value})
         try:
             return await app['handle'](req)
         except web.HTTPException as error:
@@ -54,6 +54,22 @@ async def dashboard(path):
     assert (await request('invalid',field='rerip')).status==400
     assert (await request('enabled',field='rerip')).status==200
     assert json.loads((await request()).text)['rerip']=='enabled'
+    assert json.loads((await request()).text)['recovery']=='disabled'
+    assert (await request('enabled',field='recovery',key='bad')).status==401
+    assert (await request('invalid',field='recovery')).status==400
+    assert (await request('enabled',field='recovery')).status==200
+    assert json.loads((await request()).text)['recovery']=='enabled'
+    assert (await request('disabled',field='recovery')).status==200
+    with app['mode']['rescue_request']('/dev/sr0','Demo') as (token, deadline):
+        prompt = json.loads((await request()).text)['rescues'][0]
+        assert prompt['token']==token and 44 < prompt['remaining'] <= 45
+        answer = dict(token=token,answer='yes')
+        assert (await request(answer,field='rescue',key='bad')).status==401
+        assert (await request(answer,field='rescue')).status==204
+        assert (await request(dict(answer,answer='no'),field='rescue')).status==409
+        assert app['mode']['rescue_state'](token)['choice']=='yes'
+        assert not json.loads((await request()).text)['rescues']
+    assert (await request(answer,field='rescue')).status==409
     assert not path.exists()
     assert (await request('episodes')).status == 200
     assert json.loads((await request()).text)['mode'] == 'episodes'

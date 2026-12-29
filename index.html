@@ -18,6 +18,10 @@ h2{margin:0 0 14px;font-size:24px;letter-spacing:-.04em}
 .job+.job{border-top:1px solid #ffffff18;padding-top:12px;margin-top:12px}
 .job small{font-weight:400;margin-top:4px}
 .problem small:first-of-type,.problem span{color:#ffbda8}
+.job:has(.eject){position:relative;padding-right:42px}
+.eject{position:absolute;right:0;bottom:0;width:32px;height:32px;padding:0;font-size:18px}
+.eject:hover,.eject:focus-visible{border-color:var(--accent)}
+.eject:disabled{opacity:.5;cursor:wait}
 .job strong{float:right;font-variant-numeric:tabular-nums}
 progress{display:block;width:100%;height:6px;margin:12px 0;border:0;border-radius:6px;overflow:hidden;background:#ffffff18;accent-color:var(--accent)}
 progress::-webkit-progress-bar{background:#ffffff18}
@@ -37,10 +41,10 @@ button[value=reboot]{background:#263c60}
 button[value=shutdown]{background:#632d36}
 button:disabled{opacity:.6;cursor:wait}
 @media(max-width:440px){header{gap:7px}header button{padding:9px}}
-#modes,#rerip{align-items:center;display:flex;gap:5px;margin:0 0 8px}
-#modes button,#rerip button{flex:1}
-#modes [aria-pressed=true],#rerip [aria-pressed=true]{background:var(--accent);color:#101622;font-weight:700}
-#modeHint,#reripHint{display:block;margin-bottom:12px;line-height:1.4}
+#modes,#rerip,#recovery{align-items:center;display:flex;gap:5px;margin:0 0 8px}
+#modes button,#rerip button,#recovery button{flex:1}
+#modes [aria-pressed=true],#rerip [aria-pressed=true],#recovery [aria-pressed=true]{background:var(--accent);color:#101622;font-weight:700}
+#modeHint,#reripHint,#recoveryHint{display:block;margin-bottom:12px;line-height:1.4}
 </style>
 <main><header><div>Jelly<span>Plex</span></div>__ACCOUNT__</header>
 <!--LOGIN-->
@@ -60,12 +64,19 @@ button:disabled{opacity:.6;cursor:wait}
 <button value="episodes" disabled>Episodes</button>
 </div>
 <small id="modeHint" role="status">Loading mode…</small>
+<div id="rescues" aria-live="polite"></div>
 <div id="rerip" role="group" aria-label="Re-rip for new scans">
 <strong>Re-rip</strong>
 <button value="disabled" disabled>Disabled</button>
 <button value="enabled" disabled>Enabled</button>
 </div>
 <small id="reripHint" role="status">Loading re-rip setting…</small>
+<div id="recovery" role="group" aria-label="Recovery for new discs">
+<strong>Recovery</strong>
+<button value="disabled" disabled>Off</button>
+<button value="enabled" disabled>On</button>
+</div>
+<small id="recoveryHint" role="status">Loading recovery setting…</small>
 <div id="automatic">Checking drives…</div></article>
 <article style="--accent:#cbb4ff;--glow:#6b429966">
 <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M7 21h48L42 8m15 35H9l13 13"/></svg>
@@ -122,7 +133,7 @@ function summary(id,display){
       const state=waiting?'Waiting for disc':stage
       const detail=failed?(waiting?'Failed · ':'')+(title||'Unknown disc'):
         waiting && title?'Saved · '+title:title
-      return {label:'Drive '+(Number(number)+1)+' · '+state,detail,failed,
+      return {drive:'/dev/sr'+number,label:'Drive '+(Number(number)+1)+' · '+state,detail,failed,
               progress:waiting||failed?undefined:percent(block)}
     })
   }
@@ -137,6 +148,24 @@ function summary(id,display){
            progress:active?percent(current):undefined,
            failed:stalled||idle==='Offline'||idle==='Movies unavailable',
            meta:[destination,queued].filter(Boolean).join(' · ')}]
+}
+const ejecting=new Set()
+async function ejectDrive(drive,button){
+  if(ejecting.has(drive)) return
+  ejecting.add(drive)
+  button.disabled=true
+  try{
+    const response=await fetch('/eject',{method:'POST',body:new URLSearchParams({drive})})
+    if(response.status===401){location.replace('/');return}
+    if(!response.ok) throw new Error()
+  }catch{
+    alert('Could not eject '+drive+'. Check whether the drive is busy.')
+  }finally{
+    ejecting.delete(drive)
+    for(const current of document.querySelectorAll('.eject')){
+      if(current.value===drive) current.disabled=false
+    }
+  }
 }
 function render(panel,rows){
   panel.replaceChildren()
@@ -158,8 +187,48 @@ function render(panel,rows){
       bar.max=100
       bar.value=Number(row.progress)
     }
+    if(row.drive){
+      const button=add('button','⏏︎')
+      button.className='eject'
+      button.value=row.drive
+      button.title='Eject '+row.label.split(' · ')[0]
+      button.setAttribute('aria-label',button.title)
+      button.disabled=ejecting.has(row.drive)
+      button.onclick=()=>ejectDrive(row.drive,button)
+    }
     if(row.meta) add('small',row.meta)
     panel.append(box)
+  }
+}
+function showRescues(requests){
+  const box=document.getElementById('rescues')
+  for(const row of [...box.children]){
+    if(!requests.some(r=>r.token===row.id)) row.remove()
+  }
+  for(const {token,drive,name,remaining} of requests){
+    let row=document.getElementById(token)
+    if(!row){
+      row=document.createElement('div')
+      row.id=token
+      row.append(document.createElement('p'))
+      for(const [answer,label] of [['yes','Recover disc'],['no','Eject']]){
+        const button=document.createElement('button')
+        button.textContent=label
+        button.onclick=async()=>{
+          const buttons=row.querySelectorAll('button')
+          buttons.forEach(b=>b.disabled=true)
+          try{
+            const response=await fetch('/rescue',{method:'POST',body:new URLSearchParams({token,answer}),signal:AbortSignal.timeout(5000)})
+            if(response.ok || response.status===409){row.remove();return}
+          }catch{}
+          buttons.forEach(b=>b.disabled=false)
+          row.firstChild.textContent='Could not send response. Try again.'
+        }
+        row.append(button)
+      }
+      box.append(row)
+    }
+    row.firstChild.textContent=drive+' '+name+' — Rip failed. Attempt recovery? Ejecting in '+Math.ceil(remaining)+'s.'
   }
 }
 function showRerip(value){
@@ -171,6 +240,16 @@ function showRerip(value){
   document.getElementById('reripHint').textContent=!valid?'Re-rip setting unavailable':
     value==='enabled'?'Automatically replace previously ripped titles after verification.':
     'Ask before replacing. Eject after 15 seconds without a response.'
+}
+function showRecovery(value){
+  const valid=['enabled','disabled'].includes(value)
+  for(const button of document.querySelectorAll('#recovery button')){
+    button.disabled=!valid
+    button.setAttribute('aria-pressed',String(button.value===value))
+  }
+  document.getElementById('recoveryHint').textContent=!valid?'Recovery setting unavailable':
+    value==='enabled'?'Create a temporary ISO before ripping each new disc.':
+    'Rip directly from disc. Offer recovery on read failure.'
 }
 let modeVersion=0, savingMode=false
 function showMode(mode){
@@ -191,7 +270,8 @@ async function refresh(){
     if(response.status===401){location.replace('/');return}
     if(response.ok) data=await response.json()
   }catch{}
-  if(!savingMode && version===modeVersion){showMode(data.mode);showRerip(data.rerip)}
+  if(!savingMode && version===modeVersion){showMode(data.mode);showRerip(data.rerip);showRecovery(data.recovery)}
+  if(data.rescues) showRescues(data.rescues)
   announce(data.results || [])
   for(const id of ['automatic','transfers']){
     const panel=document.getElementById(id)
@@ -202,12 +282,12 @@ async function refresh(){
   }
   setTimeout(refresh,3000)
 }
-for(const button of document.querySelectorAll('#modes button,#rerip button')){
+for(const button of document.querySelectorAll('#modes button,#rerip button,#recovery button')){
   button.onclick=async()=>{
     if(savingMode || button.getAttribute('aria-pressed')==='true') return
     savingMode=true
     modeVersion++
-    const field=button.parentElement.id==='rerip'?'rerip':'mode'
+    const field=button.parentElement.id==='modes'?'mode':button.parentElement.id
     const hint=document.getElementById(field+'Hint')
     hint.textContent='Saving…'
     try{
@@ -217,6 +297,7 @@ for(const button of document.querySelectorAll('#modes button,#rerip button')){
       const data=await response.json()
       savingMode=false
       if(field==='rerip') showRerip(data.rerip)
+      else if(field==='recovery') showRecovery(data.recovery)
       else showMode(data.mode)
     }catch{
       hint.textContent='Could not confirm mode. Checking again…'

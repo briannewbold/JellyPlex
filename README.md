@@ -10,6 +10,12 @@ A huge shoutout to [@dhh](https://github.com/dhh), David Heinemeier Hansson, the
 - **MakeMKV Transfers** resumes partial copies, checks SHA-256 and retries offline destinations. Press **D** to switch destinations. Closing Transfers leaves the background timer running.
 - **JellyPlex Dashboard** shows drive activity, transfer progress, completion alerts and links to your selected media servers. The Codex terminal and system power controls are optional.
 
+## Desktop app and recovery
+
+[Install JellyPlex Rip](https://github.com/briannewbold/JellyPlex-Rip#install-on-omarchy-x86-64) for a native desktop view of the drives, transfers and activity log after setting up JellyPlex.
+
+Press **I** in MakeMKV Automatic or enable **Recovery** for new discs to create a temporary ISO before scanning. Allow space for the disc image and the rip. The progress bar tracks bytes recovered by GNU ddrescue. The first-pass ETA excludes later attempts to read damaged sectors, scanning, and ripping. Retry time is unpredictable. The temporary image is removed after processing.
+
 ## Choose a ripping mode
 
 Press **M** in the MakeMKV Automatic window, or select **Movies** or **Episodes** on the dashboard. Both controls show the same saved default for all drives. A change applies to the next scan, including a drive still waiting to scan. Discs already scanning or ripping keep their original setting.

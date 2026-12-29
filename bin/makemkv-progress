@@ -148,6 +148,14 @@ def render(fallback, disk_ready):
         row('Last upload finishes in ~'+eta(max(0,last_upload)))
     row('Upload and verification    '+('~'+eta(remaining)+' remaining' if online and jobs and live!=0 else 'Complete' if not jobs else 'Paused'),'1;32')
     if total:bar(uploaded+checked,2*total)
+    global gui_status
+    gui_status = dict(destination=cfg['selected'], title=title, location=location,
+                      online=online, space=space, rate=measured, stage=stage,
+                      active=jobs[key][2] if key in jobs else '',
+                      fraction=pos/max(1,jobs[key][0]) if key in jobs else 0,
+                      remaining=eta(remaining), total=total, uploaded=uploaded,
+                      verified=len(done), queue=[dict(name=jobs[k][2], size=jobs[k][0],
+                      sent=jobs[k][1]) for k in pending])
     if pending:
         row()
         row('QUEUE','1;33')
