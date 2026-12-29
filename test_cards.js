@@ -17,3 +17,22 @@ assert.equal(scans[0].progress,'50.0')
 assert.equal(scans[1].label,'Drive 2 · Waiting to scan')
 assert.equal(scans[1].progress,undefined)
 assert.equal(rows[1].label,'Drive 2 · Waiting for disc')
+
+const recovery=summary('automatic',`MakeMKV
+/dev/sr0   •   Recovering disc
+━···  25.0%
+Creating temporary ISO
+1.00 of 4.00 GB written   •   0:01:40 elapsed
+Avg 10.00 MB/s   •   First pass ETA 0:05:00
+/dev/sr1   •   Recovering disc    Movie
+━━━·  99.9%
+Retrying unreadable sectors
+3.99 of 4.00 GB written   •   0:10:00 elapsed
+4.00 MB unread   •   ETA unknown`)
+assert.equal(recovery[0].label,'Drive 1 · Creating temporary ISO')
+assert.equal(recovery[0].progress,'25.0')
+assert.match(recovery[0].meta,/1.00 of 4.00 GB written.*elapsed\nAvg 10.00 MB.s.*ETA 0:05:00/)
+assert.equal(recovery[1].label,'Drive 2 · Retrying unreadable sectors')
+assert.equal(recovery[1].detail,'Movie')
+assert.match(recovery[1].meta,/4.00 MB unread.*ETA unknown/)
+assert.equal(summary('automatic','MakeMKV\n/dev/sr0   •   Recovering disc\nCreating temporary ISO')[0].progress,undefined)

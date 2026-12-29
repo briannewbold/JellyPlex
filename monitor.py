@@ -40,6 +40,21 @@ def processes(name):
         except OSError:
             continue
 
+def live_iso(app, proc, dev):
+    # Workers already imaging at upgrade time only publish the stage.
+    if 'iso_progress' not in app:
+        return {}
+    try:
+        children = (proc/'task'/proc.name/'children').read_text().split()
+        for pid in children:
+            args = (proc.parent/pid/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            if len(args) >= 4 and args[0] == b'ddrescue' and args[-3] == os.fsencode(dev):
+                size = int(Path('/sys/class/block', Path(dev).name, 'size').read_text()) * 512
+                return app['iso_progress'](Path(os.fsdecode(args[-1])), size, b'-r2' in args)
+    except (OSError, ValueError):
+        pass
+    return {}
+
 def drives():
     workers = list(processes('makemkv-automatic'))
     if not any(b'--watch' not in args for _,args in workers):
@@ -58,6 +73,8 @@ def drives():
             with Path(os.fsdecode(path)).open() as panel:
                 state = json.load(panel)
                 state['updated'] = os.fstat(panel.fileno()).st_mtime
+                if state.get('stage') == 'Recovering disc' and not state.get('isoTotal'):
+                    state.update(live_iso(automatic, proc, dev))
                 states[dev] = state
         except (StopIteration,OSError,ValueError):
             continue

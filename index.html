@@ -128,6 +128,12 @@ function summary(id,display){
     return drives.map(block=>{
       const [number,info='']=block.split('\n')[0].split(/\s+•\s+/)
       const [stage,title]=info.split(/\s{4,}/)
+      if(stage==='Recovering disc'){
+        const lines=block.trim().split('\n').slice(1).filter(line=>!percent(line))
+        const phase=lines.shift() || stage
+        return {drive:'/dev/sr'+number,label:'Drive '+(Number(number)+1)+' · '+phase,
+                detail:title,progress:percent(block),meta:lines.join('\n')}
+      }
       const waiting=stage.startsWith('Waiting') && stage!=='Waiting to scan'
       const failed=stage==='Failed'||block.includes('Rip failed:')
       const state=waiting?'Waiting for disc':stage
@@ -196,7 +202,7 @@ function render(panel,rows){
       button.disabled=ejecting.has(row.drive)
       button.onclick=()=>ejectDrive(row.drive,button)
     }
-    if(row.meta) add('small',row.meta)
+    if(row.meta) for(const line of row.meta.split('\n')) add('small',line)
     panel.append(box)
   }
 }
