@@ -5,3 +5,6 @@ __pycache__/
 *.crt
 .env
 settings.json
+dashboard.hash
+.env.*
+*.pem

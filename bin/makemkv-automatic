@@ -39,7 +39,7 @@ def clock(seconds):
     minutes, seconds = divmod(int(max(0, seconds)), 60)
     return f"{minutes//60}:{minutes%60:02}:{seconds:02}"
 
-def dashboard(states, samples, primary):
+def dashboard(states, samples, primary, terminal=False):
     columns, height = shutil.get_terminal_size()
     width = max(1, min(90, columns-4))
     rows = []
@@ -49,9 +49,12 @@ def dashboard(states, samples, primary):
     row("MakeMKV   /   Automatic     " + time.strftime("%H:%M:%S"), "1;36")
     try:
         current = mode['read']()
-        other = 'Movies' if current == 'episodes' else 'Episodes'
-        row(f"Mode: {current.title()}    [M] Switch to {other} for new scans", "1;32")
-        hint = "All titles over 14 min • No prompt" if current == 'episodes' else "Longest title • Optional multi-title prompt"
+        rerip = mode['read_rerip']()
+        other = "Movies" if current == "episodes" else "Episodes"
+        action = "Disable" if rerip == "enabled" else "Enable"
+        row(f"Mode:   {current.title():<10} [M] Switch to {other} for new scans", "1;32")
+        row(f"Re-rip: {rerip.title():<10} [R] {action} re-rip for new scans", "1;32")
+        hint = "All titles over 14 min" if current == 'episodes' else "Longest title • Optional multi-title prompt"
     except (OSError, ValueError):
         row("Cannot read rip mode. Check /var/lib/jellyplex.", "31")
         hint = ""
@@ -67,10 +70,24 @@ def dashboard(states, samples, primary):
     for dev, state in states.items():
         stage = state.get("stage", "Starting…")
         row()
-        row(f"{dev}   •   {stage}    {state.get('name','')}", "1;31" if state.get("error") else "1;36")
+        heading = stage
+        counter = ""
+        message = state.get("message", "")
+        if stage in ("Ripping", "Checking duration"):
+            # Older workers report the ordinal only in their status message.
+            legacy = re.fullmatch(r"Copy (\d+) of (\d+)", message)
+            position = state.get("position", legacy[1] if legacy else 1)
+            count = state.get("count", legacy[2] if legacy else 1)
+            counter = f"{position}/{count}"
+            heading = stage if terminal and state.get("size") else f"{stage} {counter}"
+            if legacy:
+                message = ""
+        row(f"{dev}   •   {heading}    {state.get('name','')}", "1;31" if state.get("error") else "1;36")
         size = state.get("size", 0)
         if size:
-            row(f"Title {state['title']}   •   {state['duration'] or 'Unknown duration'}   •   {size/1e9:.2f} GB")
+            title = f"Title {counter}" if counter else f"Title {state['title']}"
+            disc_id = f"   •   Title ID {state['title']}" if counter else ""
+            row(f"{title}   •   {state['duration'] or 'Unknown duration'}   •   {size/1e9:.2f} GB{disc_id}")
         if stage in ("Scanning", "Ripping", "Checking duration", "Saved"):
             fraction = state.get("fraction", 0)
             length = max(1, width-9)
@@ -98,8 +115,8 @@ def dashboard(states, samples, primary):
                 row(f"Rip   {rate}    •    ETA   {eta}", "32")
             elif stage in ("Waiting to scan", "Scanning"):
                 row("Elapsed   " + clock(elapsed))
-        if state.get("message"):
-            row(state["message"], "31" if state.get("error") else "33")
+        if message:
+            row(message, "31" if state.get("error") else "33")
     if len(rows) > height:
         rows = [r for r in rows if r != "\033[0m  \033[0m"]
     if len(rows) > height:
@@ -116,7 +133,7 @@ def draw(workers, current, directory, samples, primary):
         if workers[dev].poll() is not None:
             state = dict(stage="Worker stopped. Reconnect drive to retry.", error=True)
         states[dev] = state
-    print(dashboard(states, samples, primary), end="", flush=True)
+    print(dashboard(states, samples, primary, terminal=True), end="", flush=True)
 
 def status():
     # A reconnected drive can appear before the desktop grants access.
@@ -202,7 +219,9 @@ def ask_all(name, count, duration):
         while Gtk.events_pending():
             Gtk.main_iteration_do(False)
 
-def select(lines, scan_mode="movies"):
+ARCHIVE = Path.home()/'.local/state/jellyplex/logs'
+
+def scan_titles(lines):
     sizes, durations, name = {}, {}, ""
     for line in lines:
         if line.startswith("TINFO:"):
@@ -215,6 +234,65 @@ def select(lines, scan_mode="movies"):
     if not sizes: raise RuntimeError("No readable titles found")
     name = re.sub(r'[^\w .()-]', '_', name).strip(' .')[:80] or 'Disc'
     titles = [(i, size, durations.get(i, "")) for i, size in sizes.items()]
+    return name, titles
+
+def previously_ripped(name, titles):
+    # Match MakeMKV's input metadata, which survives output file renaming.
+    signatures = {(size, duration) for _, size, duration in titles if duration}
+    for logs in (ROOT.glob("*/rip.log"), ARCHIVE.glob("*.log")):
+        for path in logs:
+            if (path.parent != ARCHIVE and path.parent.name.startswith('.')) or path.is_symlink():
+                continue
+            try:
+                text = path.read_text(errors="replace")
+                if "MSG:5036," not in text:
+                    continue
+                old_name, old = scan_titles(text.splitlines())
+                if old_name.casefold() != name.casefold():
+                    continue
+                saved = {int(i) for i in re.findall(r"^Automatic verified title=(\d+)$", text, re.M)}
+                if saved:
+                    old = [t for t in old if t[0] in saved]
+                else:
+                    # Legacy logs lack output IDs. Require the same main feature
+                    # or the same complete disc layout, not a shared short extra.
+                    if sorted(t[1:] for t in old) == sorted(t[1:] for t in titles):
+                        return True
+                    old = [max(old, key=lambda t: (seconds(t[2]), t[1]))]
+                if any((size, duration) in signatures for _, size, duration in old):
+                    return True
+            except (FileNotFoundError, RuntimeError, ValueError, csv.Error, IndexError):
+                continue
+    return False
+
+def ask_repeat(name):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib
+    dialog = Gtk.MessageDialog(title=APP, text=f"{name} • {DEV}",
+                               message_type=Gtk.MessageType.QUESTION)
+    dialog.format_secondary_text(
+        f"This disc contains previously ripped titles. Rip again?\n"
+        f"Without a response, the disc will eject in {CHOICE_SECONDS} seconds.")
+    dialog.add_button("Yes, rip again", Gtk.ResponseType.YES)
+    no = dialog.add_button("No, eject", Gtk.ResponseType.NO)
+    dialog.set_default_response(Gtk.ResponseType.NO)
+    no.grab_focus()
+    timer = GLib.timeout_source_new(CHOICE_SECONDS * 1000)
+    timer.set_callback(lambda *_: dialog.response(Gtk.ResponseType.NO))
+    timer.attach(None)
+    try:
+        return dialog.run() == Gtk.ResponseType.YES
+    finally:
+        timer.destroy()
+        dialog.destroy()
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+
+def select(lines, scan_mode="movies"):
+    return choose(*scan_titles(lines), scan_mode)
+
+def choose(name, titles, scan_mode):
     if scan_mode == 'episodes':
         return name, [title for title in titles if seconds(title[2]) > 14 * 60]
     longest = max(titles, key=lambda t: (seconds(t[2]), t[1]))
@@ -232,7 +310,7 @@ def copy_title(work, log, title, position, count):
     i, size, duration = title
     if status()!=4: raise RuntimeError("Disc unavailable")
     report("Ripping", title=i, duration=duration, size=size, start=time.monotonic(),
-           fraction=0, message=f"Copy {position} of {count}" if count > 1 else "")
+           fraction=0, position=position, count=count, message=f"Copy {position} of {count}" if count > 1 else "")
     saved = False
     for line in run(["mkv","dev:"+DEV,str(i),str(work)], log):
         if line.startswith("MSG:5036,"): saved = True
@@ -251,13 +329,32 @@ def rip():
     with shared_lock(".scan.lock"):
         if status()!=4: return
         scan_mode = mode["read"]()
+        auto_repeat = mode["read_rerip"]() == "enabled"
         work = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=ROOT))
         report("Scanning", work=str(work), start=time.monotonic())
         with (work/"rip.log").open("w", buffering=1) as log:
+            log.write(f"MakeMKV Automatic mode={scan_mode}\n")
             # Consume the entire MakeMKV process before releasing the scan lock.
             lines = list(run(["info","dev:"+DEV], log))
     with (work/"rip.log").open("a", buffering=1) as log:
-        name, titles = select(lines, scan_mode)
+        name, scanned = scan_titles(lines)
+        repeat = previously_ripped(name, scanned)
+        if repeat and not auto_repeat:
+            report("Previously ripped", name=name, message="Confirm within 15 seconds or disc will eject.")
+            try:
+                proceed = ask_repeat(name)
+            except Exception as error:
+                print(DEV, "Repeat prompt unavailable:", error)
+                proceed = False
+            if not proceed:
+                report("Skipped", name=name)
+                result = sp.run(["eject", DEV], timeout=20)
+                (work/"rip.log").unlink()
+                work.rmdir()
+                note("Repeat skipped. Please eject manually." if result.returncode
+                     else "Repeat skipped. Disc ejected.")
+                return
+        name, titles = choose(name, scanned, scan_mode)
         if not titles:
             report("Skipped", name="")
             note("Episodes mode: no titles over 14 minutes. Disc skipped.")
@@ -265,10 +362,13 @@ def rip():
             (work/"rip.log").unlink()
             work.rmdir()
             return
+        # Bind approval to this scan, never to the switch at transfer time.
+        log.write(f"Automatic re-rip={int(repeat)}\n")
         report("Preparing", name=name, message="")
         reserve(work, sum(t[1] for t in titles))
         for position, title in enumerate(titles, 1):
             copy_title(work, log, title, position, len(titles))
+            log.write(f"Automatic verified title={title[0]}\n")
     with shared_lock():
         (work/".reserved").unlink()
         target = ROOT/name
@@ -276,7 +376,7 @@ def rip():
         while target.exists() or target.is_symlink():
             n += 1
             target = ROOT/f"{name} ({n})"
-        filename = movie_name(target.name)
+        filename = movie_name(name if repeat else target.name)
         for i, _, _ in titles:
             output = filename if len(titles)==1 else f"{Path(filename).stem} - Title {i:02}.mkv"
             (work/f".verified-{i}").rename(work/output)
@@ -425,7 +525,12 @@ def supervise(directory):
                     key = os.read(sys.stdin.fileno(), 64)
                     if not key:
                         break
-                    if key.lower() == b'm':
+                    if key.lower() == b'r':
+                        try:
+                            mode['save_rerip']('disabled' if mode['read_rerip']() == 'enabled' else 'enabled')
+                        except (OSError, ValueError) as exc:
+                            note(f"Could not switch re-rip: {exc}")
+                    elif key.lower() == b'm':
                         try:
                             mode['save']('movies' if mode['read']() == 'episodes' else 'episodes')
                         except (OSError, ValueError) as exc:

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Preview by default. Use --copy to copy missing MKVs from the configured SMB share."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+from collections import Counter, defaultdict
+
+config = runpy.run_path(str(Path(__file__).with_name('bin')/'makemkv-transfer'))
+folders = {'Movies': config['movies'], 'Episodes': config['episodes']}
+stage = config['staging']
+TV = re.compile(r'(?<![a-z0-9])(?:(?:season|episode|ep)[ ._-]*\d+|s\d{1,3}(?:[ ._-]*e\d+)?|\d{1,2}x\d{2})(?![a-z0-9])', re.I)
+
+
+def library(path):
+    if len(path.parts)>1 and path.parts[0].lower() in ('episodes','movies'):
+        return path.parts[0].capitalize(), Path(*path.parts[1:])
+    return ('Episodes' if TV.search(str(path)) else 'Movies'), path
+
+
+def videos(folder):
+    if not folder.exists(): return
+    for p in sorted(folder.iterdir()):
+        if p.name.startswith('.') or p.is_symlink():
+            continue
+        if p.is_dir():
+            yield from videos(p)
+        elif p.suffix.lower()=='.mkv' and p.is_file():
+            yield p
+
+
+def identity(p):
+    s=p.stat()
+    return s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns
+
+
+def digest(p, writer=None):
+    before=identity(p)
+    h=hashlib.sha256()
+    total=0
+    with p.open('rb') as f:
+        while chunk:=f.read(4*1024*1024):
+            h.update(chunk)
+            if writer:
+                writer.write(chunk)
+            total+=len(chunk)
+    if before!=identity(p) or total!=before[2] or not total:
+        raise OSError(f'Changed, incomplete or empty file: {p}')
+    return h.digest()
+
+
+def check_disk():
+    with config['route'](True):
+        if not config['available']():
+            raise OSError('Local library is unavailable')
+    episodes = folders['Episodes']
+    if episodes.is_symlink() or (episodes.exists() and (
+            not episodes.is_dir() or episodes.stat().st_dev != stage.stat().st_dev)):
+        raise OSError(f'Check folder {episodes}')
+
+
+def publish(src, dest, before):
+    check_disk()
+    if shutil.disk_usage(stage).free < before[2]:
+        raise OSError('Insufficient free space')
+    parent=folders["Movies"] if folders["Movies"] in dest.parents else folders["Episodes"]
+    parent.mkdir(exist_ok=True)
+    check_disk()
+    for part in dest.parent.relative_to(parent).parts:
+        parent=parent/part
+        parent.mkdir(exist_ok=True)
+        if parent.is_symlink() or parent.stat().st_dev!=stage.stat().st_dev:
+            raise OSError(f'Unsafe folder: {parent}')
+    with tempfile.NamedTemporaryFile(dir=stage,prefix='rips-') as tmp:
+        expected=digest(src,tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        if identity(src)!=before or digest(Path(tmp.name))!=expected:
+            raise OSError('Verification failed')
+        settings=config['settings']
+        if settings['managed'] and settings['servers']:
+            acl=','.join(f'u:{server}:r--' for server in settings['servers'])
+            subprocess.run(['setfacl','-m',acl,tmp.name],check=True)
+        check_disk()
+        os.link(tmp.name,dest)  # Atomic, fails if the target already exists.
+
+
+def sync(source, copy):
+    check_disk()
+    if not source or not source.is_dir():
+        raise OSError('Configure and connect SMB first')
+    sizes=defaultdict(list)
+    for folder in ('Movies','Episodes'):
+        for p in videos(folders[folder]):
+            sizes[p.stat().st_size].append(p)
+    counts=Counter()
+    total=0
+    errors=0
+    for src in videos(source):
+        kind,relative=library(src.relative_to(source))
+        dest=folders[kind]/relative
+        try:
+            before=identity(src)
+            size=before[2]
+            if not size:
+                raise OSError('Empty source')
+            candidates=sizes[size]
+            if candidates:
+                if copy:
+                    print('Checking',src.name,flush=True)
+                    checksum=digest(src)
+                    match=next((p for p in candidates if digest(p)==checksum),None)
+                else:
+                    match=candidates[0]
+                if match:
+                    print('Verified duplicate' if copy else 'Possible duplicate (same size)',src.name,'→',match.name)
+                    continue
+            if dest.exists() or dest.is_symlink():
+                raise OSError(f'Conflict at {dest}, keeping both originals')
+            print('Copying' if copy else 'Would copy',dest,flush=True)
+            if copy:
+                publish(src,dest,before)
+                sizes[size].append(dest)
+            counts[kind]+=1
+            total+=size
+        except (OSError,subprocess.CalledProcessError) as e:
+            errors+=1
+            print('Skipped',src.name,e,flush=True)
+    print('Copied' if copy else 'Estimated',counts['Movies'],'movies,',counts['Episodes'],
+          'episode files,',round(total/1e9,2),'GB. Errors:',errors)
+    return int(bool(errors))
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--copy',action='store_true',help='Verify duplicates and copy missing files')
+    args=parser.parse_args()
+    try:
+        raise SystemExit(sync(config['smb'],args.copy))
+    except OSError as error:
+        raise SystemExit(str(error))

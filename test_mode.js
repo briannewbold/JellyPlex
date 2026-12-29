@@ -4,7 +4,7 @@ new Function(script)
 const controls = script.slice(script.indexOf('let modeVersion'),script.indexOf('async function refresh')) +
   script.slice(script.indexOf("for(const button",script.indexOf('async function refresh')),script.indexOf('\nrefresh()'))
 const buttons = ['movies','episodes'].map(value=>({
-  value, setAttribute(k,v){this[k]=v}, getAttribute(k){return this[k]}
+  value, parentElement:{id:"modes"}, setAttribute(k,v){this[k]=v}, getAttribute(k){return this[k]}
 }))
 const hint = {}
 const document = {querySelectorAll:()=>buttons,getElementById:()=>hint}

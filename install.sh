@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-movies='' smb='' lan='' terminal=no power=no check=no
+movies='' smb='' lan='' plex= jellyfin= plex_url= jellyfin_url= terminal= power=no check=no
 while (($#)); do
   case "$1" in
     --movies) movies=${2:?Missing library path}; shift ;;
     --smb) smb=${2:?Missing SMB URI}; shift ;;
     --lan) lan=${2:?Missing private CIDR}; shift ;;
+    --plex) plex=yes ;;
+    --no-plex) plex=no ;;
+    --plex-url) plex=no; plex_url=${2:?Missing Plex URL}; shift ;;
+    --jellyfin) jellyfin=yes ;;
+    --no-jellyfin) jellyfin=no ;;
+    --jellyfin-url) jellyfin=no; jellyfin_url=${2:?Missing Jellyfin URL}; shift ;;
+    --no-terminal) terminal=no ;;
     --terminal) terminal=yes ;;
     --power) power=yes ;;
     --check) check=yes ;;
-    -h|--help) echo "Usage: ./install.sh [--movies DIR] [--smb smb://user@host/share] [--lan CIDR] [--terminal] [--power] [--check]"; exit ;;
+    -h|--help) echo "Usage: ./install.sh [--movies DIR] [--smb smb://user@host/share] [--lan CIDR] [--plex|--no-plex|--plex-url URL] [--jellyfin|--no-jellyfin|--jellyfin-url URL] [--terminal|--no-terminal] [--power] [--check]"; exit ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -22,18 +29,54 @@ user=$(id -un)
 for tool in python pacman yay systemctl; do command -v "$tool" >/dev/null || fail "Missing $tool"; done
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-/usr/bin/python configure.py "$movies" "$smb" "$lan" "$terminal" "$power" > "$tmp/settings.json"
+choose_server() {
+  local -n choice=$1 url=$2
+  local answer
+  [[ -z $choice ]] || return 0
+  choice=yes
+  [[ -t 0 ]] || return 0
+  read -r -p "Install $3 locally? [Y/n] " answer
+  case $answer in
+    [nN]|[nN][oO])
+      choice=no
+      read -r -p "$3 dashboard URL (blank hides button): " url ;;
+    ''|[yY]|[yY][eE][sS]) ;;
+    *) fail 'Expected yes or no.' ;;
+  esac
+}
+choose_server plex plex_url Plex
+choose_server jellyfin jellyfin_url Jellyfin
+if [[ $terminal != no ]]; then
+  echo "Warning: enabling Codex exposes this machine's Codex through the dashboard and is inherently less secure. Anyone with dashboard access can run commands as you."
+  if [[ -z $terminal ]]; then
+    terminal=no
+    if [[ -t 0 ]]; then
+      read -r -p 'Enable Codex? [y/N] ' answer
+      if [[ $answer == [yY] ]]; then terminal=yes; fi
+    fi
+  fi
+fi
+/usr/bin/python configure.py "$movies" "$smb" "$lan" "$terminal" "$power" "$plex" "$jellyfin" "$plex_url" "$jellyfin_url" > "$tmp/settings.json"
 cat "$tmp/settings.json"
 for file in systemd/*; do
   sed "s|@USER@|$user|g;s|@HOME@|$HOME|g;s|@UID@|$UID|g" "$file" > "$tmp/${file##*/}"
 done
-packages=(jellyfin-server jellyfin-web ffmpeg python-pam python-aiohttp libnotify psmisc util-linux acl openssl foot gvfs-smb python-gobject gtk3 gtk4 curl base-devel)
+packages=(ffmpeg python-aiohttp libnotify psmisc util-linux acl openssl foot gvfs-smb python-gobject gtk3 gtk4 curl base-devel)
+aur=(makemkv)
+services=()
+if [[ $plex == yes ]]; then
+  aur+=(plex-media-server)
+  services+=(plexmediaserver.service)
+fi
+if [[ $jellyfin == yes ]]; then
+  packages+=(jellyfin-server jellyfin-web)
+  services+=(jellyfin.service)
+fi
 if [[ $terminal == yes ]]; then
   packages+=(ttyd)
   [[ -x /usr/bin/omarchy-agent-account-exec ]] && command -v codex >/dev/null || fail 'Install Codex through Omarchy first.'
-  echo 'Warning: authenticated dashboard users can run commands as your account.'
 fi
-echo "Packages: ${packages[*]} plex-media-server makemkv"
+echo "Packages: ${packages[*]} ${aur[*]}"
 echo 'Verified transfers remove originals from ~/Videos/JellyPlex.'
 [[ $check == no ]] || exit 0
 systemctl --user show-environment >/dev/null || fail 'Run from your active desktop session.'
@@ -51,16 +94,18 @@ if [[ -f /etc/jellyplex/settings.json ]]; then
 fi
 read -r -p 'Install with these settings? [y/N] ' answer
 [[ $answer == [yY] ]] || exit 1
+/usr/bin/python configure.py --password > "$tmp/dashboard.hash"
 sudo pacman -S --needed "${packages[@]}"
-yay -S --needed plex-media-server makemkv
+yay -S --needed "${aur[@]}"
 sudo -v
 if [[ -n $movies ]]; then
   movies=$(realpath -- "$movies")
 else
   movies=/srv/jellyplex/Movies
   sudo install -d -m755 /srv/jellyplex
-  sudo install -d -o "$user" -m700 "$movies"
-  sudo setfacl -m u:plex:rx,u:jellyfin:rx "$movies"
+  sudo install -d -o "$user" -m700 "$movies" /srv/jellyplex/Episodes
+  if [[ $plex == yes ]]; then sudo setfacl -m u:plex:rx "$movies" /srv/jellyplex/Episodes; fi
+  if [[ $jellyfin == yes ]]; then sudo setfacl -m u:jellyfin:rx "$movies" /srv/jellyplex/Episodes; fi
 fi
 mkdir -p "$HOME/Videos/JellyPlex" "$movies/.makemkv-incoming"
 [[ ! -L $movies/.makemkv-incoming ]] || fail 'Unexpected staging symlink.'
@@ -78,9 +123,7 @@ sudo install -d -m755 /opt/jellyplex/bin /etc/jellyplex
 sudo install -m644 dashboard.py monitor.py index.html /opt/jellyplex/
 sudo install -m755 bin/makemkv-* /opt/jellyplex/bin/
 sudo install -m644 bin/makemkv_*.py /opt/jellyplex/bin/
-sudo install -m644 "$tmp/settings.json" /etc/jellyplex/
-printf '%s\n' 'auth required pam_unix.so' 'account required pam_unix.so' > "$tmp/pam"
-sudo install -m644 "$tmp/pam" /etc/pam.d/jellyplex
+sudo install -o "$user" -m600 "$tmp/settings.json" "$tmp/dashboard.hash" /etc/jellyplex/
 if [[ ! -f /etc/jellyplex/server.key ]]; then
   openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj /CN=localhost \
     -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -keyout "$tmp/key" -out "$tmp/crt"
@@ -120,7 +163,7 @@ launcher progress 'MakeMKV Transfers'
 launcher destination 'MakeMKV Transfer Destination'
 launcher connect 'Connect SMB'
 printf '%s\n' '[Desktop Entry]' 'Name=JellyPlex Dashboard' 'Type=Application' 'Exec=xdg-open https://localhost:8443/' 'Icon=web-browser' 'Categories=AudioVideo;' > "$apps/jellyplex-dashboard.desktop"
-sudo systemctl enable --now jellyfin.service plexmediaserver.service
+if ((${#services[@]})); then sudo systemctl enable --now "${services[@]}"; fi
 sudo systemctl enable jellyplex.service
 sudo systemctl restart jellyplex.service
 systemctl --user daemon-reload
@@ -128,7 +171,7 @@ systemctl --user enable --now makemkv-transfer.timer jellyplex-monitor.service
 systemctl --user restart jellyplex-monitor.service
 curl --retry 5 --retry-connrefused --cacert /etc/jellyplex/server.crt -fsS https://localhost:8443/ >/dev/null
 echo "Dashboard: https://localhost:8443/   Library: $movies"
-echo 'Complete Jellyfin and Plex setup in your browser and open MakeMKV once before ripping.'
+echo 'Complete setup for any selected media servers in your browser and open MakeMKV once before ripping.'
 
 offer_star() {
   local repo=briannewbold/JellyPlex account answer

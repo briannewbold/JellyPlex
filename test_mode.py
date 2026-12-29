@@ -33,13 +33,14 @@ async def dashboard(path):
     with patch.object(Path,'read_text',settings):
         app = runpy.run_path('dashboard.py')
     app['mode']['read'].__globals__['PATH'] = path
+    app['mode']['read_rerip'].__globals__['RERIP'] = path.with_name('rerip-mode')
     app['sessions']['ok'] = ('127.0.0.1',float('inf'))
-    async def request(value=None, key='ok', origin='https://localhost'):
+    async def request(value=None, key='ok', origin='https://localhost', field='mode'):
         req = make_mocked_request('GET' if value is None else 'POST',
-            '/status' if value is None else '/mode',
+            '/status' if value is None else '/'+field,
             headers={'Host':'localhost','Origin':origin,'Cookie':app['cookie']+'='+key})
         req._cache['remote'] = '127.0.0.1'
-        req.post = AsyncMock(return_value={'mode':value})
+        req.post = AsyncMock(return_value={field:value})
         try:
             return await app['handle'](req)
         except web.HTTPException as error:
@@ -48,6 +49,11 @@ async def dashboard(path):
     assert (await request('episodes',key='bad')).status == 401
     assert (await request('episodes',origin='https://other')).status == 403
     assert (await request('invalid')).status == 400
+    assert json.loads((await request()).text)['rerip']=='disabled'
+    assert (await request('enabled',field='rerip',key='bad')).status==401
+    assert (await request('invalid',field='rerip')).status==400
+    assert (await request('enabled',field='rerip')).status==200
+    assert json.loads((await request()).text)['rerip']=='enabled'
     assert not path.exists()
     assert (await request('episodes')).status == 200
     assert json.loads((await request()).text)['mode'] == 'episodes'
@@ -60,6 +66,7 @@ import runpy,sys
 from pathlib import Path
 g=runpy.run_path('bin/makemkv-automatic')['main'].__globals__
 g['mode']['read'].__globals__['PATH']=Path(sys.argv[1])
+g['mode']['read_rerip'].__globals__['RERIP']=Path(sys.argv[1]).with_name('rerip-mode')
 g.update(ROOT=Path(sys.argv[1]).parent, devices=set)
 g['main']()
 """
@@ -71,12 +78,15 @@ g['main']()
             while text not in data:
                 assert select.select([master],[],[],max(0,end-time.monotonic()))[0], data
                 data += os.read(master,4096)
-        expect(b'Mode: Episodes')
+        expect(b'Mode:   Episodes')
+        os.write(master,b'r')
+        expect(b'[R] Enable re-rip')
+        assert path.with_name('rerip-mode').read_text().strip() == 'disabled'
         os.write(master,b'm')
-        expect(b'Mode: Movies')
+        expect(b'Mode:   Movies')
         assert path.read_text().strip() == 'movies'
         os.write(master,b'M')
-        expect(b'Mode: Episodes')
+        expect(b'Mode:   Episodes')
     finally:
         proc.terminate()
         proc.wait(timeout=5)

@@ -3,19 +3,34 @@ from collections import deque
 from pathlib import Path
 import runpy
 mode = runpy.run_path(str(Path(__file__).with_name('bin')/'makemkv_mode.py'))
-import pam, json
+import hashlib, json
 from aiohttp import web, ClientSession, UnixConnector, WSMsgType
 
 import html, os, pwd
 
 settings = json.loads(Path('/etc/jellyplex/settings.json').read_text())
+salt, digest = map(bytes.fromhex, Path('/etc/jellyplex/dashboard.hash').read_text().strip().split(':'))
+
+def authenticate(password):
+    candidate = hashlib.scrypt(password.encode(), salt=salt, n=65536, r=8, p=1, maxmem=128<<20)
+    return secrets.compare_digest(candidate, digest)
+
 user = pwd.getpwuid(os.getuid()).pw_name
 page = Path(__file__).with_name('index.html').read_text()
 head, rest = page.split('<!--LOGIN-->')
 login, rest = rest.split('<!--HOME-->')
 home, foot = rest.split('<!--END-->')
+for name, local in [('plex', 'http://__HOST__:32400/web/'), ('jellyfin', 'http://__HOST__:8096/')]:
+    marker = '__' + name.upper() + '_URL__'
+    url = local if name in settings['servers'] else settings['links'].get(name)
+    if url:
+        home = home.replace(marker, html.escape(url, quote=True))
+    else:
+        home = ''.join(line for line in home.splitlines(True) if marker not in line)
 if not settings['terminal']:
     home = ''.join(line for line in home.splitlines(True) if '<a href="/agent/"' not in line)
+if '<a href=' not in home:
+    home = home[home.index('<div class="cards">'):]
 if not settings['power']:
     home = home[:home.index('<dialog')] + home[home.index('<footer>'):]
 sessions = {}
@@ -88,15 +103,17 @@ async def handle(req):
         if end<=now: sessions.pop(old,None)
     error=''
     if req.method=='POST':
-        if req.path == '/mode':
+        if req.path in ('/mode','/rerip'):
             if not valid(key, ip): raise web.HTTPUnauthorized()
-            selected = (await req.post()).get('mode')
-            if selected not in mode['MODES']: raise web.HTTPBadRequest()
+            field = req.path[1:]
+            options, save = (mode['RERIP_MODES'], mode['save_rerip']) if field == 'rerip' else (mode['MODES'], mode['save'])
+            selected = (await req.post()).get(field)
+            if selected not in options: raise web.HTTPBadRequest()
             try:
-                mode['save'](selected)
+                save(selected)
             except OSError:
                 raise web.HTTPServiceUnavailable()
-            return web.json_response({'mode': selected})
+            return web.json_response({field: selected})
         if req.path == '/power' and settings['power']:
             if not valid(key, ip): raise web.HTTPUnauthorized()
             action = (await req.post()).get('action')
@@ -115,7 +132,7 @@ async def handle(req):
         if len(attempts)>=5: raise web.HTTPTooManyRequests(text='Wait a minute and try again.')
         attempts.append(now)
         password=(await req.post()).get('password','')
-        if isinstance(password,str) and password and '\0' not in password and await asyncio.to_thread(pam.pam().authenticate,user,password,service='jellyplex'):
+        if isinstance(password,str) and password and '\0' not in password and await asyncio.to_thread(authenticate,password):
             sessions.pop(key,None)
             key=secrets.token_urlsafe(32)
             sessions[key]=(ip,now+3600)
@@ -132,6 +149,10 @@ async def handle(req):
             result['mode'] = mode['read']()
         except (OSError, ValueError):
             result['mode'] = None
+        try:
+            result['rerip'] = mode['read_rerip']()
+        except (OSError, ValueError):
+            result['rerip'] = None
         for name in ('automatic', 'transfers', 'results'):
             path = Path('/run/jellyplex') / (name + '.json')
             try:

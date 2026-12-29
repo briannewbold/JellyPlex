@@ -16,14 +16,14 @@ def eta(t):
 def gb(n): return f'{n/1e9:.2f} GB'
 def command(*args):
     return sp.run(args,text=True,stdout=sp.PIPE).stdout.strip()
-def position():
+def position(remote, local):
     pid=command('systemctl','--user','show','makemkv-transfer.service','-p','MainPID','--value')
     base=Path('/proc')/pid
     if pid=='0':return '',None,0
     for fd in sorted((base/'fd').iterdir(),reverse=True):
         if int(fd.name)<3:continue
         p=fd.readlink()
-        if cfg['local'] and p.is_relative_to(cfg['staging']):
+        if p.parent in (cfg['staging'], cfg['movies'], cfg['episodes']):
             p=remote/p.name
         if not p.is_relative_to(remote) and not p.is_relative_to(root):continue
         info=(base/'fdinfo'/fd.name).read_text().splitlines()
@@ -33,12 +33,29 @@ def position():
         relative=p.relative_to(remote if p.is_relative_to(remote) else root)
         if relative.name.startswith('.') and relative.name.endswith('.partial'):
             relative=relative.with_name(relative.name[1:-8])
+        elif stage=='Verifying':
+            relative=relative.name
         return stage,str(relative),pos
     return '',None,0
 def draw():
+    try:
+        fallback = cfg['low_space']()
+    except OSError:
+        fallback = False
+    with cfg['route'](True):
+        disk_ready = cfg['available']()
+    with cfg['route'](fallback):
+        return render(fallback, disk_ready)
+
+def render(fallback, disk_ready):
+    local = fallback or cfg['local']
+    remote = cfg['movies'] if local else cfg['remote']
+    title, location = cfg['choices']['movies' if local else 'smb']
+    if fallback:
+        title += ' (SMB below 5 GB)'
     global last
-    stage,key,pos=position()
-    online=cfg['available']()
+    stage,key,pos=position(remote, local)
+    online=disk_ready and cfg['available']()
     jobs={}
     for f in cfg['candidates']():
         name=str(f.relative_to(root))
@@ -49,7 +66,8 @@ def draw():
         sent=min(size,part.stat().st_size) if online and part.exists() else 0
         if name==key:
             sent=min(pos,size) if stage=='Uploading' else size
-        jobs[name]=(size,sent,f.name)
+        kind=cfg['category'](f)
+        jobs[name]=(size,sent,(kind+'/' if kind else '')+f.name)
     records=command('journalctl','--user','-u','makemkv-transfer.service','-b','-o','cat','--no-pager','-g','^Verified size ','-n','200').splitlines()
     for record in records:
         bits=record.split(' ',3)
@@ -81,8 +99,8 @@ def draw():
         w=width-10
         row('━'*int(w*ratio)+'·'*(w-int(w*ratio))+f'  {ratio:5.1%}',36)
     pending=sorted((k for k in jobs if k!=key),key=lambda k:(not jobs[k][1],jobs[k][0]))
-    row('MakeMKV   /   '+cfg['label']+'     '+time.strftime('%H:%M:%S'), '1;36')
-    row(''+cfg['location']+'  •    '+str(len(pending))+' queued    •    '+str(len(done))+' verified this boot')
+    row('MakeMKV   /   '+title+'     '+time.strftime('%H:%M:%S'), '1;36')
+    row(''+location+'  •    '+str(len(pending))+' queued    •    '+str(len(done))+' verified this boot')
     space='Free   unavailable'
     if online:
         try:
@@ -111,7 +129,7 @@ def draw():
         row(f'{gb(pos)} / {gb(size)}    ~{eta((size-pos)/rate)} left in stage')
         row('Current file including verification    ~'+eta(left) if live!=0 else 'No data moving • waiting for transfer')
     else:
-        row(('Movies unavailable • Check the library folder' if cfg['local'] else 'Offline • Sign in with Connect SMB • Retrying automatically') if not online else 'Waiting for transfer service' if jobs else 'All completed rips transferred' if done else 'Waiting for completed rips',33)
+        row(('Storage unavailable • Check the local library' if not disk_ready else 'SMB offline • Local copies continue, SMB checks pending') if not online else 'Waiting for transfer service' if jobs else 'All completed rips transferred' if done else 'Waiting for completed rips',33)
     total=sum(done.values())+sum(x[0] for x in jobs.values())
     uploaded=sum(done.values())+sum(x[1] for x in jobs.values())
     checked=sum(done.values())+(pos if stage=='Verifying' and key in jobs else 0)
@@ -135,7 +153,7 @@ def draw():
         row('QUEUE','1;33')
         for k in pending[:max(1,shutil.get_terminal_size().lines-len(rows)-3)]:
             size,sent,_=jobs[k]
-            row(('Verify' if sent==size else 'Resume' if sent else 'Upload').ljust(9)+gb(size).ljust(12)+k)
+            row(('Verify' if sent==size else 'Resume' if sent else 'Upload').ljust(9)+gb(size).ljust(12)+jobs[k][2])
     row()
     row('[D] Change destination    [Q] Close    •    Transfers continue in background',2)
     return '\n'.join(rows)
@@ -144,8 +162,7 @@ if __name__ == '__main__':
     if not once:
         if not cfg['local']:
             sp.Popen([str(Path(__file__).with_name('makemkv-connect'))])
-        else:
-            sp.run(['systemctl','--user','start','--no-block','makemkv-transfer.service'])
+        sp.run(['systemctl','--user','start','--no-block','makemkv-transfer.service'])
     try:
         if not once: print('\033[?1049h\033[?25l',end='')
         while True:

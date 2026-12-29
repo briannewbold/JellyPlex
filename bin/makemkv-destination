@@ -9,8 +9,8 @@ print("\n  MakeMKV  /  Transfer destination\n")
 for number, (key, (label, location)) in enumerate(cfg["choices"].items(), 1):
     mark = "  (selected)" if key == cfg["selected"] else ""
     print(f"  {number}   {label}{mark}\n      {location}\n")
-print("  Applies to queued and future movies. Active runs finish as started.")
-print("  The original is removed after verification at the chosen location.\n")
+print("  Applies to queued and future titles. Active runs finish as started.")
+print("  Local copies are always verified. SMB copies require at least 5 GB free.\n")
 while True:
     answer = input("  Choose a listed number, or Enter to cancel: ").strip()
     if not answer or answer.lower() == "q":

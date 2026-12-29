@@ -4,7 +4,7 @@
 *{box-sizing:border-box}body{margin:0;color:#f4f7ff;background:radial-gradient(ellipse at 16% 0%,#1a2442,transparent 56%),#090c15;font:16px system-ui;min-height:100vh}
 main{max-width:1030px;margin:auto;padding:6vh 5vw}header,footer{display:flex;align-items:center;justify-content:space-between;gap:16px}header{font-weight:700;letter-spacing:-.03em;font-size:22px}header span{color:#9ebaff}
 h1{font-size:clamp(36px,6vw,68px);letter-spacing:-.055em;line-height:1.05;margin:12vh 0 32px}
-nav{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}a,section{border:1px solid #ffffff1f;background:#141925;border-radius:22px;padding:28px;color:inherit;text-decoration:none}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px}a,section{border:1px solid #ffffff1f;background:#141925;border-radius:22px;padding:28px;color:inherit;text-decoration:none}
 a{background:radial-gradient(circle at 50% 16%,var(--glow),transparent 63%),#131824;transition:.18s}a:hover,a:focus-visible{transform:translateY(-4px);border-color:#859bc7}
 svg{display:block;width:88px;height:88px;margin:24px auto 54px}b{font-size:24px;letter-spacing:-.04em}b:after{content:'↗';float:right;color:#afbcd5;font-weight:400}
 small,footer,label{color:#a6b2c9;font-size:14px}small{display:block;margin-top:6px}footer{margin-top:34px}
@@ -37,18 +37,18 @@ button[value=reboot]{background:#263c60}
 button[value=shutdown]{background:#632d36}
 button:disabled{opacity:.6;cursor:wait}
 @media(max-width:440px){header{gap:7px}header button{padding:9px}}
-#modes{display:flex;gap:5px;margin:0 0 8px}
-#modes button{flex:1}
-#modes [aria-pressed=true]{background:var(--accent);color:#101622;font-weight:700}
-#modeHint{margin-bottom:18px;line-height:1.4}
+#modes,#rerip{align-items:center;display:flex;gap:5px;margin:0 0 8px}
+#modes button,#rerip button{flex:1}
+#modes [aria-pressed=true],#rerip [aria-pressed=true]{background:var(--accent);color:#101622;font-weight:700}
+#modeHint,#reripHint{display:block;margin-bottom:12px;line-height:1.4}
 </style>
 <main><header><div>Jelly<span>Plex</span></div>__ACCOUNT__</header>
 <!--LOGIN-->
-<section><h1>Sign in</h1><form method="post" action="/login"><input type="hidden" name="username" value="__USER__" autocomplete="username"><label>Machine password for __USER__<input type="password" name="password" required autofocus autocomplete="current-password"></label>__ERROR__<button>Continue</button></form></section>
+<section><h1>Sign in</h1><form method="post" action="/login"><label>Dashboard password<input type="password" name="password" required autofocus autocomplete="current-password"></label>__ERROR__<button>Continue</button></form></section>
 <!--HOME-->
 <h1>Choose an app</h1><nav>
-<a href="http://__HOST__:8096/" style="--glow:#56398888"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="j" x2="1" y2=".65"><stop stop-color="#c677ef"/><stop offset="1" stop-color="#00aaff"/></linearGradient></defs><path fill="url(#j)" fill-rule="evenodd" d="M50 3C39 3 0 78 5 87C10 96 90 96 95 87C100 78 61 3 50 3ZM50 21C44 21 17 74 20 78C23 82 77 82 80 78C83 74 56 21 50 21ZM50 43C46 43 33 67 35 70Q50 73 65 70C67 67 54 43 50 43Z"/></svg><b>Jellyfin</b><small>Movies · Open media server</small></a>
-<a href="http://__HOST__:32400/web/" style="--glow:#98601066"><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="#f8b32b" d="M19 5H53L83 50 53 95H19L49 50Z"/></svg><b>Plex</b><small>Movies · Plex Web</small></a>
+<a href="__JELLYFIN_URL__" style="--glow:#56398888"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="j" x2="1" y2=".65"><stop stop-color="#c677ef"/><stop offset="1" stop-color="#00aaff"/></linearGradient></defs><path fill="url(#j)" fill-rule="evenodd" d="M50 3C39 3 0 78 5 87C10 96 90 96 95 87C100 78 61 3 50 3ZM50 21C44 21 17 74 20 78C23 82 77 82 80 78C83 74 56 21 50 21ZM50 43C46 43 33 67 35 70Q50 73 65 70C67 67 54 43 50 43Z"/></svg><b>Jellyfin</b><small>Movies · Open media server</small></a>
+<a href="__PLEX_URL__" style="--glow:#98601066"><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="#f8b32b" d="M19 5H53L83 50 53 95H19L49 50Z"/></svg><b>Plex</b><small>Movies · Plex Web</small></a>
 <a href="/agent/" style="--glow:#216d7066"><svg viewBox="0 0 100 100" fill="none" stroke="#8debd3" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="12" width="88" height="76" rx="20"/><path d="m26 35 16 15-16 15m28 0h18"/></svg><b>Codex</b><small>Omarchy · __USER__</small></a>
 </nav>
 <div class="cards">
@@ -60,6 +60,12 @@ button:disabled{opacity:.6;cursor:wait}
 <button value="episodes" disabled>Episodes</button>
 </div>
 <small id="modeHint" role="status">Loading mode…</small>
+<div id="rerip" role="group" aria-label="Re-rip for new scans">
+<strong>Re-rip</strong>
+<button value="disabled" disabled>Disabled</button>
+<button value="enabled" disabled>Enabled</button>
+</div>
+<small id="reripHint" role="status">Loading re-rip setting…</small>
 <div id="automatic">Checking drives…</div></article>
 <article style="--accent:#cbb4ff;--glow:#6b429966">
 <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M7 21h48L42 8m15 35H9l13 13"/></svg>
@@ -156,10 +162,20 @@ function render(panel,rows){
     panel.append(box)
   }
 }
+function showRerip(value){
+  const valid=['enabled','disabled'].includes(value)
+  for(const button of document.querySelectorAll('#rerip button')){
+    button.disabled=!valid
+    button.setAttribute('aria-pressed',String(button.value===value))
+  }
+  document.getElementById('reripHint').textContent=!valid?'Re-rip setting unavailable':
+    value==='enabled'?'Automatically replace previously ripped titles after verification.':
+    'Ask before replacing. Eject after 15 seconds without a response.'
+}
 let modeVersion=0, savingMode=false
 function showMode(mode){
   const hint=document.getElementById('modeHint')
-  const description=mode==='episodes'?'All titles over 14 minutes, no prompt.':
+  const description=mode==='episodes'?'All titles over 14 minutes.':
     mode==='movies'?'Longest title with an optional multi-title prompt.':''
   for(const button of document.querySelectorAll('#modes button')){
     button.disabled=savingMode || !description
@@ -175,7 +191,7 @@ async function refresh(){
     if(response.status===401){location.replace('/');return}
     if(response.ok) data=await response.json()
   }catch{}
-  if(!savingMode && version===modeVersion) showMode(data.mode)
+  if(!savingMode && version===modeVersion){showMode(data.mode);showRerip(data.rerip)}
   announce(data.results || [])
   for(const id of ['automatic','transfers']){
     const panel=document.getElementById(id)
@@ -186,20 +202,22 @@ async function refresh(){
   }
   setTimeout(refresh,3000)
 }
-for(const button of document.querySelectorAll('#modes button')){
+for(const button of document.querySelectorAll('#modes button,#rerip button')){
   button.onclick=async()=>{
     if(savingMode || button.getAttribute('aria-pressed')==='true') return
     savingMode=true
     modeVersion++
-    const hint=document.getElementById('modeHint')
-    hint.textContent='Saving mode…'
+    const field=button.parentElement.id==='rerip'?'rerip':'mode'
+    const hint=document.getElementById(field+'Hint')
+    hint.textContent='Saving…'
     try{
-      const response=await fetch('/mode',{method:'POST',body:new URLSearchParams({mode:button.value}),signal:AbortSignal.timeout(8000)})
+      const response=await fetch('/'+field,{method:'POST',body:new URLSearchParams({[field]:button.value}),signal:AbortSignal.timeout(8000)})
       if(response.status===401){location.replace('/');return}
       if(!response.ok) throw Error()
       const data=await response.json()
       savingMode=false
-      showMode(data.mode)
+      if(field==='rerip') showRerip(data.rerip)
+      else showMode(data.mode)
     }catch{
       hint.textContent='Could not confirm mode. Checking again…'
     }finally{
