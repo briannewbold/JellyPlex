@@ -28,7 +28,7 @@ for mode in ('episodes','movies'):
         root=Path(tmp)
         archive=root/'.archive'
         archive.mkdir()
-        g.update(ROOT=root,ARCHIVE=archive,mode={'read_rerip':lambda:'disabled','read':lambda:mode},run=lambda args,log:scan,
+        g.update(ROOT=root,ARCHIVE=archive,mode={'read_recovery':lambda:'disabled','read_rerip':lambda:'disabled','read':lambda:mode},run=lambda args,log:scan,
                  reserve=Mock(),copy_title=Mock(),ask_repeat=Mock(return_value=False))
         log=archive/'old.log'
         log.write_text('\n'.join(scan))

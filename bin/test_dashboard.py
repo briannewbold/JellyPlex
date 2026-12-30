@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for current,other,rerip,action in [('episodes','Movies','enabled','Disable'),('movies','Episodes','disabled','Enable')]:
         with patch.dict(g['mode'],read=lambda:current,read_rerip=lambda:rerip):
             screen=g['dashboard'](states,{},True,terminal=True)
-            assert f'[M] Switch to {other} for new scans' in screen
-            assert f'[R] {action} re-rip for new scans' in screen
+            assert f'[M] Switch to {other} for new discs' in screen
+            assert f'[R] {action} re-rip for new discs' in screen
             assert f'Re-rip: {rerip.title()}' in screen
             print(*screen.splitlines()[1:3],sep='\n')

@@ -15,6 +15,7 @@ APP = "MakeMKV Automatic"
 BASE = ["makemkvcon", "-r", "--minlength=0", "--progress=-same"]
 import json
 from collections import deque
+from typing import NamedTuple
 
 import secrets
 import threading
@@ -99,10 +100,10 @@ def dashboard(states, samples, primary, terminal=False):
         rerip = mode['read_rerip']()
         other = "Movies" if current == "episodes" else "Episodes"
         action = "Disable" if rerip == "enabled" else "Enable"
-        row(f"Mode:   {current.title():<10} [M] Switch to {other} for new scans", "1;32")
-        row(f"Re-rip: {rerip.title():<10} [R] {action} re-rip for new scans", "1;32")
+        row(f"Mode:   {current.title():<10} [M] Switch to {other} for new discs", "1;32")
+        row(f"Re-rip: {rerip.title():<10} [R] {action} re-rip for new discs", "1;32")
         recovery = "On" if mode['read_recovery']() == "enabled" else "Off"
-        row(f"Recovery: {recovery:<8} [I] Toggle ISO before ripping", "1;32")
+        row(f"Recovery: {recovery:<8} [I] Toggle ISO for new discs", "1;32")
         hint = "All titles over 14 min" if current == 'episodes' else "Longest title • Optional multi-title prompt"
     except (OSError, ValueError):
         row("Cannot read rip mode. Check /var/lib/jellyplex.", "31")
@@ -137,6 +138,8 @@ def dashboard(states, samples, primary, terminal=False):
             if legacy:
                 message = ""
         row(f"{dev}   •   {heading}    {state.get('name','')}", "1;31" if state.get("error") else "1;36")
+        if state.get("scan_mode") and stage not in ("Waiting for disc", "Waiting for next disc"):
+            row(f"Disc settings: {state['scan_mode'].title()} · Re-rip {state.get('rerip','?')} · Recovery {state.get('recovery','?')}")
         size = state.get("size", 0)
         if size:
             title = f"Title {counter}" if counter else f"Title {state['title']}"
@@ -177,6 +180,11 @@ def dashboard(states, samples, primary, terminal=False):
                 row("Elapsed   " + clock(elapsed))
         if message:
             row(message, "31" if state.get("error") else "33")
+    if terminal and 'dashboard_urls' in mode:
+        urls = mode['dashboard_urls']()
+        if len(rows)+len(urls) <= height:
+            for url in urls:
+                row('Dashboard  ' + url, '36')
     if len(rows) > height:
         rows = [r for r in rows if r != "\033[0m  \033[0m"]
     if len(rows) > height:
@@ -414,15 +422,23 @@ def copy_title(work, log, title, position, count, source=None):
     # Keep verified copies separate from MakeMKV's next output.
     files[0].rename(work/f".verified-{i}")
 
-def rip(image=None, scan_mode=None):
+class DiscPlan(NamedTuple):
+    scan_mode: str
+    rerip: str
+    recovery: str
+
+def disc_plan():
+    return DiscPlan(mode["read"](), mode["read_rerip"](), mode["read_recovery"]())
+
+def rip(image=None, plan=None):
+    plan = plan or disc_plan()
+    scan_mode = plan.scan_mode
     source = "iso:" + str(image) if image else "dev:" + DEV
-    report("Waiting to scan")
+    report("Waiting to scan", **plan._asdict())
     with shared_lock(".scan.lock"):
         if not image and status()!=4: return
-        scan_mode = scan_mode or mode["read"]()
-        auto_repeat = mode["read_rerip"]() == "enabled"
         work = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=ROOT))
-        report("Scanning", scan_mode=scan_mode, work=str(work), start=time.monotonic())
+        report("Scanning", **plan._asdict(), work=str(work), start=time.monotonic())
         with (work/"rip.log").open("w", buffering=1) as log:
             log.write(f"MakeMKV Automatic mode={scan_mode}\n")
             # Consume the entire MakeMKV process before releasing the scan lock.
@@ -430,7 +446,7 @@ def rip(image=None, scan_mode=None):
     with (work/"rip.log").open("a", buffering=1) as log:
         name, scanned = scan_titles(lines)
         repeat = previously_ripped(name, scanned)
-        if repeat and not auto_repeat:
+        if repeat and plan.rerip != "enabled":
             report("Previously ripped", name=name, message="Confirm within 15 seconds or disc will eject.")
             try:
                 proceed = ask_repeat(name)
@@ -534,12 +550,13 @@ def ask_rescue(error):
 def disc_bytes():
     return int(Path("/sys/class/block", Path(DEV).name, "size").read_text()) * 512
 
-def rescue(scan_mode=None):
+def rescue(plan=None):
+    plan = plan or disc_plan()
     if status() != 4:
         raise RuntimeError("Disc unavailable")
     if not shutil.which("ddrescue"):
         raise RuntimeError("Install GNU ddrescue to recover discs")
-    report("Recovering disc", request=None, size=0, fraction=0, error=False, message="Creating temporary ISO")
+    report("Recovering disc", **plan._asdict(), request=None, size=0, fraction=0, error=False, message="Creating temporary ISO")
     with tempfile.TemporaryDirectory(prefix=".incomplete-rescue-", dir=ROOT) as directory:
         image = Path(directory)/"disc.iso"
         mapfile = Path(directory)/"disc.map"
@@ -577,7 +594,7 @@ def rescue(scan_mode=None):
             (image.parent/".reserved").unlink(missing_ok=True)
         if not image.stat().st_blocks:
             raise RuntimeError("No readable data recovered")
-        rip(image, scan_mode)
+        rip(image, plan)
 
 def failed(error):
     report("Failed", error=True, message=f"Rip failed: {error}")
@@ -625,21 +642,22 @@ def watch(armed):
         if (armed or action in ("start","retry")) and state==4:
             armed=False
             snapshot.clear()
-            report("Detecting disc", error=False, message="")
-            time.sleep(3)
             reservation = None
             try:
+                # Read once, before spin-up, imaging or waiting on another drive.
+                plan = disc_plan()
+                report("Detecting disc", **plan._asdict())
+                time.sleep(3)
                 if status()==4:
-                    snapshot.clear()
-                    if mode['read_recovery']() == 'enabled':
+                    if plan.recovery == 'enabled':
                         try:
-                            rescue(mode['read']())
+                            rescue(plan)
                         except Cancelled:
                             raise
                         except Exception as error:
                             failed(f"Recovery failed: {error}")
                     else:
-                        rip()
+                        rip(plan=plan)
             except Cancelled:
                 report(message="Cancelled. Partial rip excluded from transfer.", error=True, work=None)
             except Exception as e:
@@ -650,7 +668,7 @@ def watch(armed):
                     if (snapshot.get("stage") in ("Scanning", "Ripping", "Checking duration")
                             and isinstance(e, (RuntimeError, sp.CalledProcessError))
                             and drive_status() == 4 and ask_rescue(e)):
-                        rescue(snapshot.get("scan_mode"))
+                        rescue(plan)
                     else:
                         failed(e)
                 except Cancelled:

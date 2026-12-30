@@ -1,5 +1,5 @@
 #!/usr/bin/python -u
-import hashlib, os, subprocess as sp, time
+import fcntl, hashlib, os, subprocess as sp, time
 from pathlib import Path
 import runpy, signal, re, shutil
 from contextlib import contextmanager
@@ -20,6 +20,21 @@ if uri:
     smb = Path('/run/user')/str(os.getuid())/'gvfs'/f'smb-share:server={host.lower()},share={share.lower()},user={user}'
     choices['smb'] = ('Local library + SMB', uri)
 preference = log_archive.parent/'destination'
+class DestinationChanged(Exception):
+    pass
+
+@contextmanager
+def destination_lock():
+    # Serialize preference changes with the final check and queue removal.
+    preference.parent.mkdir(parents=True, exist_ok=True)
+    with preference.with_name("destination.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+def check_destination():
+    if selection() != selected:
+        raise DestinationChanged()
+
 def selection():
     try:
         key = preference.read_text().strip()
@@ -68,6 +83,8 @@ def notify(msg):
 def progress():
     # Bound stalled filesystem calls without limiting total movie runtime.
     signal.alarm(180)
+    if not local:
+        check_destination()
 
 def stalled(*_):
     print('No progress for 180 seconds. Retrying on next timer tick.')
@@ -284,6 +301,8 @@ def copy_verified(src, original):
                 sp.run(['setfacl','-m',acl,str(tmp)],check=True)
             with tmp.open('rb') as file:
                 os.fsync(file.fileno())
+        if not local:
+            check_destination()
         if previous:
             if out.is_symlink() or identity(out)!=previous:
                 raise IOError('Destination changed during upload')
@@ -316,7 +335,9 @@ def finish(src, original, copies):
         raise IOError('Source changed before cleanup')
     if sp.run(["fuser","-s",str(src)]).returncode != 1:
         raise ValueError("Source in use")
-    src.unlink()
+    with destination_lock():
+        check_destination()
+        src.unlink()
     print("Verified size",original[2],src.relative_to(root))
     if src.parent != root:
         folder = src.parent
@@ -390,6 +411,7 @@ def transfer(src, smb_online=True):
         if not available():
             raise IOError('Local library unavailable. Keeping source for retry')
         copies = [copy_verified(src, original)]
+    check_destination()
     if not local:
         if not smb_online:
             raise IOError('Local library verified. Waiting for SMB to check space')
@@ -428,6 +450,8 @@ def main():
             progress()
             if ready(src):
                 transfer(src, smb_online)
+        except DestinationChanged:
+            raise
         except FileNotFoundError as e:
             processing('Transfer failed · source retained',src.name)
             print('File missing. Rechecking queue next cycle', src, e)
@@ -438,6 +462,21 @@ def main():
         except Exception as e:
             processing('Transfer failed · source retained',src.name)
             print('Kept local file',src,e)
+def run_queue():
+    global selected, label, location, local, remote
+    while True:
+        try:
+            main()
+            if selection() == selected:
+                return
+        except DestinationChanged:
+            pass
+        selected = selection()
+        label, location = choices[selected]
+        local = selected == 'movies'
+        remote = movies if local else smb
+        print('Destination changed. Rechecking queued files:', label)
+
 if __name__=='__main__':
     touch = runpy.run_path(str(Path(__file__).with_name('makemkv_touch.py')))
-    main()
+    run_queue()

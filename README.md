@@ -19,12 +19,14 @@ Press **I** in MakeMKV Automatic or enable **Recovery** for new discs to create 
 
 ## Choose a ripping mode
 
-Press **M** in the MakeMKV Automatic window, or select **Movies** or **Episodes** on the dashboard. Both controls show the same saved default for all drives. A change applies to the next scan, including a drive still waiting to scan. Discs already scanning or ripping keep their original setting.
+Press **M** in the MakeMKV Automatic window, or select **Movies** or **Episodes** on the dashboard. Both controls show the same saved default for all drives. When a drive starts a disc, it captures Movies/Episodes, Re-rip and Recovery together, before spin-up or the shared scan lock. That drive keeps its settings through imaging, waiting, scanning, all titles and any recovery attempt. Other drives use the defaults in effect when their own jobs start. In manual mode the capture happens at Start or Retry.
+
+For example, enable Recovery and insert a disc into drive 1. Once it shows Detecting disc or Creating temporary ISO, turn Recovery off and choose Episodes for drive 2. The first disc keeps its original mode and recovery plan. The controls show the defaults for new jobs, and each busy drive shows its own settings.
 
 - **Movies** is the initial default. Automatic selects the longest title and offers the usual timed choice when multiple long titles are available.
 - **Episodes** automatically copies every title **longer than 14 minutes** without a title-selection prompt. A title of exactly 14:00 is excluded. Long extras and combined titles also qualify. If no title qualifies, Automatic skips and ejects the disc.
 
-Each drive shows the current title position, such as **5/8**, separately from the disc title ID. Press **R** or use **Re-rip** on the dashboard to change how new scans handle previously ripped discs. The default is **Disabled**. Automatic checks successful scan logs and asks before repeating a rip. Declining, closing the prompt or waiting 15 seconds ejects the disc. **Enabled** accepts repeats automatically. The Movies title-selection prompt still applies.
+Each drive shows the current title position, such as **5/8**, separately from the disc title ID. Press **R** or use **Re-rip** on the dashboard to change how new discs handle previously ripped discs. The default is **Disabled**. Automatic checks successful scan logs and asks before repeating a rip. Declining, closing the prompt or waiting 15 seconds ejects the disc. **Enabled** accepts repeats automatically. The Movies title-selection prompt still applies.
 
 An accepted re-rip can replace a matching destination file after verification. The decision travels with the rip. Changing the setting later does not grant overwrite permission to the queue. Keep backups, since replacement does not preserve the old version.
 
@@ -57,6 +59,8 @@ The installer and JellyPlex Rip share a single optional GitHub star prompt per d
 3. Launch **JellyPlex Dashboard** at [https://localhost:8443/](https://localhost:8443/). Verify the self-signed certificate fingerprint against the installer output before entering your dashboard password. A trusted certificate may be required for browser notifications.
 4. Launch **MakeMKV Automatic** and insert a disc. Keep that window open. A successful rip is checked for duration, ejected and queued. Open **MakeMKV Transfers** to follow the copy. Monitoring and retries run in your user session.
 
+The desktop app and signed-in dashboard list the local dashboard URL and assigned IPv4 addresses on the configured private network. MakeMKV Automatic and Transfers also show these links when space allows. Use localhost on this machine and a reachable private address from other devices.
+
 ## Configure
 
 Pass options together on installation or when rerunning the installer. Omitted options reset to defaults. Review queued files before switching folders.
@@ -78,6 +82,8 @@ Pass options together on installation or when rerunning the installer. Omitted o
 **Network access.** Dashboard access defaults to loopback. Jellyfin and Plex have their own listeners and authentication. Restrict their ports separately. Never expose the dashboard to the public internet. For LAN use, replace the generated certificate with one trusted for the server IP and localhost. Store the certificate and key at `/etc/jellyplex/server.crt` and `server.key`, with the private key readable only by the installing user. Restart `jellyplex.service` after replacement. The generated certificate lasts one year.
 
 **Storage.** Every title goes to the local library. If the configured directory is named Movies, Episodes goes alongside it. For other directory names, Episodes goes inside it. With custom storage, ensure the episode directory is writable on the same filesystem and grant your media servers read access.
+
+Destination remains adjustable while ripping, queuing or transferring. An active transfer completes its mandatory local verification, rechecks the destination and preserves the queued original if a changed selection needs another copy. Changing the destination never removes previously published library copies. If a worker exits or its open files cannot be inspected, the monitor keeps the queue visible and retries progress on the next refresh. It needs no sudo.
 
 Select **Local library + SMB** for a second verified copy under Movies or Episodes on the share. Transfers checks free space before each SMB copy. Below 5 GB it skips that copy and finishes locally. An unreachable share keeps the source queued for retry. The threshold does not guarantee the entire title fits. A failed transfer retains the source. Press **D** to switch back to local only.
 

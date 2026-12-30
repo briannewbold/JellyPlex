@@ -59,7 +59,7 @@ def live_iso(app, proc, dev):
 
 def drive_row(dev, state):
     fields = ('stage','name','message','revision','media','error','fraction','size','position',
-              'count','isoTotal','written','isoStats','isoDetail','request','scan_mode')
+              'count','isoTotal','written','isoStats','isoDetail','request','scan_mode','rerip','recovery')
     row = {key:state[key] for key in fields if key in state}
     row.setdefault('stage','Waiting for drive status')
     row.update(drive=dev, actions=touch['actions'](state))

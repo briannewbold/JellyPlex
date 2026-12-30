@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,HOME=folder)
             assert src.exists()
         else:
             raise AssertionError('Conflict did not retain original')
-    transfer['preference'].parent.mkdir(parents=True)
+    transfer['preference'].parent.mkdir(parents=True,exist_ok=True)
     transfer['preference'].write_text('smb')
     assert load('bin/makemkv-transfer',cfg)['remote'].name == 'smb-share:server=server,share=share,user=user'
     # Test both destinations without opening an SMB connection.
@@ -123,6 +123,28 @@ with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,HOME=folder)
             assert (both['episodes']/src.name).read_bytes()==b'new'
             assert (share/'Episodes'/src.name).read_bytes()==(b'new' if number==1 else b'old')
             space.free-=1
+    # A switch after local verification must keep the original for the added SMB copy.
+    both['preference'].write_text('movies')
+    switch=load('bin/makemkv-transfer',cfg)['transfer'].__globals__
+    src=switch['root']/'Change.mkv'
+    src.write_bytes(b'keep me')
+    def change(*args,**kwargs):
+        both['preference'].write_text('smb')
+        return SimpleNamespace(returncode=1)
+    with patch.dict(switch,progress=lambda:None,identified_destination=lambda p:(library/p.name,'')), patch('subprocess.run',side_effect=change):
+        try:
+            switch['transfer'](src)
+        except switch['DestinationChanged']:
+            pass
+        else:
+            raise AssertionError('Destination changed before cleanup')
+    assert src.read_bytes()==b'keep me'
+    assert (library/src.name).read_bytes()==b'keep me'
+    # Complete the retry against the new destination without a network connection.
+    space.free=6_000_000_000
+    with patch.dict(g,remote=share,progress=lambda:None,notify=lambda msg:None), patch('shutil.disk_usage',return_value=space):
+        both['transfer'](src)
+    assert (share/src.name).read_bytes()==b'keep me' and not src.exists()
     importer=load('copy-missing-rips',cfg)
     (share/'Another.mkv').write_bytes(b'another title')
     assert importer['sync'](share,True)==1  # Conflicting Show2 stays untouched.

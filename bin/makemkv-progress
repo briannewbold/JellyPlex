@@ -18,17 +18,34 @@ def command(*args):
     return sp.run(args,text=True,stdout=sp.PIPE).stdout.strip()
 def position(remote, local):
     pid=command('systemctl','--user','show','makemkv-transfer.service','-p','MainPID','--value')
-    base=Path('/proc')/pid
-    if pid=='0':return '',None,0
-    for fd in sorted((base/'fd').iterdir(),reverse=True):
-        if int(fd.name)<3:continue
-        p=fd.readlink()
-        if p.parent in (cfg['staging'], cfg['movies'], cfg['episodes']):
-            p=remote/p.name
-        if not p.is_relative_to(remote) and not p.is_relative_to(root):continue
-        info=(base/'fdinfo'/fd.name).read_text().splitlines()
-        pos=int(info[0].split()[1])
-        mode=int(info[1].split()[1],8)&3
+    if not pid.isdecimal() or int(pid)==0:
+        return '',None,0
+    return descriptor_position(Path('/proc')/pid, remote)
+
+def descriptor_position(base, remote):
+    # The service can exit or close a file between enumeration and readlink.
+    # A restricted descriptor must not suppress the rest of the transfer queue.
+    unavailable = ('Transfer progress unavailable',None,0)
+    try:
+        descriptors = sorted((base/'fd').iterdir(),reverse=True)
+    except OSError:
+        return unavailable
+    skipped = False
+    for fd in descriptors:
+        if not fd.name.isdecimal() or int(fd.name)<3:
+            continue
+        try:
+            p=fd.readlink()
+            if p.parent in (cfg['staging'], cfg['movies'], cfg['episodes']):
+                p=remote/p.name
+            if not p.is_relative_to(remote) and not p.is_relative_to(root):
+                continue
+            info = dict(line.split(':',1) for line in (base/'fdinfo'/fd.name).read_text().splitlines() if ':' in line)
+            pos = int(info['pos'])
+            mode = int(info['flags'],8)&3
+        except (OSError,KeyError,ValueError):
+            skipped = True
+            continue
         stage='Uploading' if mode else 'Verifying' if p.is_relative_to(remote) else 'Checking local file'
         relative=p.relative_to(remote if p.is_relative_to(remote) else root)
         if relative.name.startswith('.') and relative.name.endswith('.partial'):
@@ -36,7 +53,8 @@ def position(remote, local):
         elif stage=='Verifying':
             relative=relative.name
         return stage,str(relative),pos
-    return '',None,0
+    return unavailable if skipped else ('',None,0)
+
 def draw():
     try:
         fallback = cfg['low_space']()
@@ -110,6 +128,8 @@ def render(fallback, disk_ready):
         except OSError:pass
     label={'Uploading':'Upload','Verifying':'Verify read','Checking local file':'Local read'}.get(stage,'Transfer')
     measured=('Measuring…' if key else '0.0 MB/s') if live is None else f'{live/1e6:.1f} MB/s'
+    if stage=='Transfer progress unavailable':
+        measured='Unavailable'
     rate_text=f'{label} rate   {measured}'
     if len(space)+len(rate_text)+5<=width:
         row(space+'     '+rate_text,'1;36')
@@ -128,6 +148,8 @@ def render(fallback, disk_ready):
         bar(pos,size)
         row(f'{gb(pos)} / {gb(size)}    ~{eta((size-pos)/rate)} left in stage')
         row('Current file including verification    ~'+eta(left) if live!=0 else 'No data moving • waiting for transfer')
+    elif stage=='Transfer progress unavailable' and online:
+        row(stage,33)
     else:
         row(('Storage unavailable • Check the local library' if not disk_ready else 'SMB offline • Local copies continue, SMB checks pending') if not online else 'Waiting for transfer service' if jobs else 'All completed rips transferred' if done else 'Waiting for completed rips',33)
     total=sum(done.values())+sum(x[0] for x in jobs.values())
@@ -164,8 +186,12 @@ def render(fallback, disk_ready):
             row(('Verify' if sent==size else 'Resume' if sent else 'Upload').ljust(9)+gb(size).ljust(12)+jobs[k][2])
     row()
     row('[D] Change destination    [Q] Close    •    Transfers continue in background',2)
+    if __name__ == '__main__':
+        for url in dashboard_links:
+            row('Dashboard  '+url,36)
     return '\n'.join(rows)
 if __name__ == '__main__':
+    dashboard_links=runpy.run_path(str(Path(__file__).with_name('makemkv_mode.py')))['dashboard_urls']()
     once='--once' in sys.argv
     if not once:
         if not cfg['local']:

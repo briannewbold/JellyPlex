@@ -148,7 +148,7 @@ def workers(root):
             assert row['error'] and row['stage']=='Waiting for next disc'
             dev.unlink()
         return 4
-    def cancelled():
+    def cancelled(plan):
         g['report']('Ripping',start=time.monotonic()-10,work=str(root),fraction=.5)
         row=monitor.drive_row(str(dev),g['snapshot'])
         assert row['eta']==10 and row['actions']==['cancel']

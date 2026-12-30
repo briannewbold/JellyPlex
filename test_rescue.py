@@ -21,12 +21,12 @@ with tempfile.TemporaryDirectory() as tmp:
              patch('time.sleep'), patch.object(Path, 'exists', side_effect=[True, False]):
             g['watch'](True)
         if value == 'enabled':
-            image.assert_called_once_with('movies')
+            image.assert_called_once_with(g['DiscPlan']('movies','disabled','enabled'))
             failure.assert_called_once()
             direct.assert_not_called()
             prompt.assert_not_called()
         else:
-            direct.assert_called_once_with()
+            direct.assert_called_once_with(plan=g['DiscPlan']('movies','disabled','disabled'))
             image.assert_not_called()
     def respond(delay):
         token = mode['pending_rescues']()[0]['token']

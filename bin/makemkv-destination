@@ -9,7 +9,7 @@ print("\n  MakeMKV  /  Transfer destination\n")
 for number, (key, (label, location)) in enumerate(cfg["choices"].items(), 1):
     mark = "  (selected)" if key == cfg["selected"] else ""
     print(f"  {number}   {label}{mark}\n      {location}\n")
-print("  Applies to queued and future titles. Active runs finish as started.")
+print("  Applies to queued and future titles. Active transfers recheck the destination before cleanup.")
 print("  Local copies are always verified. SMB copies require at least 5 GB free.\n")
 while True:
     answer = input("  Choose a listed number, or Enter to cancel: ").strip()
@@ -22,7 +22,8 @@ path = cfg["preference"]
 path.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
     f.write(key + "\n")
-Path(f.name).replace(path)
+with cfg["destination_lock"]():
+    Path(f.name).replace(path)
 print("  Saved:", cfg["choices"][key][0])
 if key == "smb":
     raise SystemExit(subprocess.call([str(Path(__file__).with_name("makemkv-connect"))]))

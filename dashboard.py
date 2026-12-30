@@ -234,6 +234,10 @@ async def handle(req):
     if not settings['power']:
         account = account.replace('<button id="system">System</button>', '')
     body=head.replace('__ACCOUNT__',account)+(home if signed else login)+foot
+    if signed:
+        urls = mode['dashboard_urls'](networks)
+        links = ''.join(f'<a href="{url}">{url}</a>' for url in urls)
+        body = body.replace('__DASHBOARD_URLS__',links)
     nonce=secrets.token_urlsafe(24)
     return web.Response(text=body.replace("__USER__",html.escape(user)).replace("__MOVIES__",html.escape(settings["movies"])).replace("__NONCE__",nonce).replace("__OPENED__",str(now)).replace('__HOST__',host).replace('__ERROR__',error),content_type='text/html',
         headers={'Cache-Control':'no-store','Referrer-Policy':'same-origin','Content-Security-Policy':f"default-src 'none'; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})

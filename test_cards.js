@@ -38,3 +38,8 @@ assert.match(recovery[1].meta,/4.00 MB unread.*ETA unknown/)
 assert.equal(summary('automatic','MakeMKV\n/dev/sr0   •   Recovering disc\nCreating temporary ISO')[0].progress,undefined)
 
 assert.equal(summary('automatic','MakeMKV\n/dev/sr0   •   Waiting for next disc    Movie\nCancelled. Partial rip excluded from transfer.')[0].label,'Drive 1 · Cancelled')
+
+const locked=summary('automatic','MakeMKV\n/dev/sr0   •   Recovering disc\nDisc settings: Movies · Re-rip disabled · Recovery enabled\n━━··  50.0%\nCreating temporary ISO\n2 GB written')[0]
+assert.equal(locked.label,'Drive 1 · Creating temporary ISO')
+assert.match(locked.meta,/Movies · Re-rip disabled · Recovery enabled/)
+assert.equal(summary('transfers','MakeMKV   /   Library\nTransfer progress unavailable')[0].label,'Transfer progress unavailable')

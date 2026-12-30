@@ -98,3 +98,25 @@ def pending_rescues():
     return [item for path in PATH.parent.glob('rescue-*')
             if (item := rescue_state(path.name[7:])) and
             not item['choice'] and 0 < item['remaining'] <= RESCUE_SECONDS]
+
+# Only show assigned IPv4 addresses covered by the dashboard's network rules.
+def dashboard_urls(networks=None):
+    import ipaddress
+    import subprocess
+    urls = ['https://localhost:8443/']
+    try:
+        if networks is None:
+            lan = json.loads(Path('/etc/jellyplex/settings.json').read_text()).get('lan')
+            networks = [ipaddress.ip_network(lan)] if lan else []
+        if not any(not net.is_loopback for net in networks):
+            return urls
+        rows = subprocess.check_output(['/usr/bin/ip','-j','-4','addr','show','up'],
+                                      timeout=2,stderr=subprocess.DEVNULL)
+        for interface in json.loads(rows):
+            for address in interface.get('addr_info',[]):
+                ip = ipaddress.IPv4Address(address['local'])
+                if not ip.is_loopback and any(ip in net for net in networks):
+                    urls.append(f'https://{ip}:8443/')
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+        pass
+    return list(dict.fromkeys(urls))

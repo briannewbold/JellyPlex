@@ -83,6 +83,7 @@ function drive(d,i,full){
  const controls=d.request&&d.stage==='Rescue?'?['yes','no']:d.actions||[]
  return `<article class="drive">
  <div class="row"><div class="disc"></div><b>Drive ${esc(+d.drive.slice(7)+1)}</b><small class="clip ${d.error?'warn':''}">${esc(phase)}</small><span class="spacer"></span><b>${pct(d.fraction)}</b></div>
+ ${full&&!idle&&d.scan_mode?'<small>'+esc(d.scan_mode)+' · Re-rip '+val(d.rerip)+' · Recovery '+val(d.recovery)+'</small>':''}
  <h2 class="${full?'':'clip'}">${esc(title)}</h2>
  ${d.fraction!=null?bar(d.fraction):''}
  <small class="${full?'':'clip'}">${esc(stats)}</small>
@@ -104,7 +105,7 @@ function drives(full){
 }
 function queueSummary(){
  const q=data.queue
- return `<button data-go="Queue" class="summary">${icon('Queue')} Queue · ${q?q.queue.length:'—'}<small class="clip spacer">${esc(!q?'Status unavailable':q.active?q.stage+' · '+q.active:q.online===false?'Storage offline':data.processing?.stage||'No active transfer')}</small><em>${q?.active?pct(q.fraction):q?q.verified+' verified':''} ›</em></button>`
+ return `<button data-go="Queue" class="summary">${icon('Queue')} Queue · ${q?q.queue.length:'—'}<small class="clip spacer">${esc(!q?'Status unavailable':q.active?q.stage+' · '+q.active:q.online===false?'Storage offline':q.stage==='Transfer progress unavailable'?q.stage:data.processing?.stage||'No active transfer')}</small><em>${q?.active?pct(q.fraction):q?q.verified+' verified':''} ›</em></button>`
 }
 function home(){
  const m=data.system
@@ -137,7 +138,7 @@ function library(){
 function settings(){
  const m=data.system
  return `<section><div class="pair"><article class="stack"><h2>Disc settings</h2>
- <small>Only copy media you are authorized to rip. Changes apply to new jobs.</small>
+ <small>Only copy media you are authorized to rip. Each disc keeps the settings it started with.</small>
  ${data.automatic==null?'':btn(data.automatic?'pause-auto':'enable-auto',names[data.automatic?'pause-auto':'enable-auto'])}
  ${['mode','recovery','rerip'].map(k=>data[k]?btn(k,k.toUpperCase()+' · '+esc(data[k])):'<p>'+k+' unavailable</p>').join('')}
  </article><article class="stack"><h2>System</h2>
