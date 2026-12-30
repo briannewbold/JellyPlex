@@ -89,13 +89,13 @@ def timed_image(samples):
         def poll(self): return self.code
         def wait(self,timeout):
             if self.code is None:
-                now[0],self.code,self.written=next(ticks)
+                now[0],self.code,self.written,*self.remaining=next(ticks)
                 if self.code is None:
                     raise g['sp'].TimeoutExpired(self.cmd,timeout)
             return self.code
         def terminate(self): self.code=-15
     def progress(*args):
-        return dict(written=processes[-1].written,isoDetail='1 MB unread')
+        return dict(written=processes[-1].written,untried=(processes[-1].remaining or [100])[0],isoDetail='1 MB unread')
     with patch.dict(g, iso_progress=progress), patch('subprocess.Popen',Copier), patch('time.monotonic',lambda:now[0]):
         reason=g['image_disc']('out.iso','out.map',100)
     assert '1M' in processes[0].cmd and '1MiB,32MiB' in processes[0].cmd
@@ -105,6 +105,10 @@ def timed_image(samples):
         assert '-r1' in processes[4].cmd and '-n' in processes[4].cmd
     return reason,len(processes)
 
+# Traversing failed regions still counts as progress in bulk copying.
+assert timed_image([(1,None,17,83),(91,None,17,82),(181,None,17,81),(185,0,100,0)]) == (None,1)
+assert timed_image([(1,None,17,83),(91,None,17,82),(181,None,17,82)])[0].startswith('No recovery progress')
+assert timed_image([(1,None,17,83),(10800,None,17,82)]) == ('Recovery time limit reached',1)
 assert timed_image([(1,0,100)]) == (None,1)
 assert timed_image([(1,None,25),(91,None,25)])[0].startswith('No recovery progress')
 assert timed_image([(10790,0,25),(10800,None,30)]) == ('Recovery time limit reached',2)

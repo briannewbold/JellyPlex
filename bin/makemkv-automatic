@@ -81,7 +81,7 @@ def iso_progress(mapfile, size, retry=False, start=None):
         else:
             eta = clock(elapsed * untried / (size - untried)) if elapsed and size > untried else "Measuring…"
             detail = f"Avg {rate/1e6:.2f} MB/s   •   First pass ETA {eta}"
-        return dict(isoTotal=size, written=written, fraction=written/size,
+        return dict(isoTotal=size, written=written, untried=untried, fraction=written/size,
                     isoStats=f"{written/1e9:.2f} of {size/1e9:.2f} GB written   •   {clock(elapsed)} elapsed",
                     isoDetail=detail)
     except (OSError, ValueError, OverflowError):
@@ -489,7 +489,7 @@ def rip(image=None, plan=None):
         name, titles = choose(name, scanned, scan_mode)
         if not titles:
             if image and snapshot.get('incomplete_image'):
-                raise RuntimeError("No eligible episodes on partial image. Recovery saved.")
+                raise RuntimeError("No eligible episodes on partial image. Recovery saved")
             report("Skipped", name="", work=None)
             note("Episodes mode: no titles over 14 minutes. Disc skipped.")
             sp.run(["eject", DEV])
@@ -629,7 +629,8 @@ PHASES = (
 )
 
 def image_disc(image, mapfile, size):
-    start = last_gain = time.monotonic()
+    start = last_progress = time.monotonic()
+    remaining = size
     resumed = Path(mapfile).exists()
     written = 0
     for phase, (message, limit, options) in enumerate(PHASES):
@@ -655,8 +656,16 @@ def image_disc(image, mapfile, size):
                     if progress:
                         if progress["written"] > written:
                             written = progress["written"]
-                            last_gain = now
+                            last_progress = now
+                        # A different drive can advance through many gaps before
+                        # finding the first sector the original drive missed.
+                        untried = progress.get("untried", remaining)
+                        if phase == 0 and untried < remaining:
+                            last_progress = now
+                            remaining = untried
                         detail = progress["isoDetail"]
+                        if resumed and phase == 0 and untried:
+                            detail = f"{untried/1e9:.3f} GB still to try"
                         if phase:
                             detail = detail.split("   •")[0]
                         progress["isoDetail"] = f"{detail} · Limit in {clock(deadline-now)}"
@@ -669,7 +678,7 @@ def image_disc(image, mapfile, size):
                         break
                     if now >= start + IMAGE_LIMIT:
                         return "Recovery time limit reached"
-                    if now - last_gain >= STALL_LIMIT:
+                    if now - last_progress >= STALL_LIMIT:
                         return "No recovery progress for 90 seconds"
                     if now >= deadline:
                         break
