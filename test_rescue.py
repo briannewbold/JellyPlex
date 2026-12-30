@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert '25.0%' in screen and 'GB written' in screen and 'ETA' in screen
     assert not g['iso_progress'](path, 2048)
 
-# Virtual clocks test both deadlines without touching a drive or sleeping.
+# Virtual clocks test phase and overall deadlines without touching a drive or sleeping.
 def timed_image(samples):
     now = [0]
     ticks = iter(samples)
@@ -98,16 +98,33 @@ def timed_image(samples):
         return dict(written=processes[-1].written,isoDetail='1 MB unread')
     with patch.dict(g, iso_progress=progress), patch('subprocess.Popen',Copier), patch('time.monotonic',lambda:now[0]):
         reason=g['image_disc']('out.iso','out.map',100)
-    assert '-N' in processes[0].cmd and '--no-trim' in processes[0].cmd
-    if len(processes)>1:
-        assert '-r0' in processes[1].cmd
-    if reason:
-        assert processes[-1].code==-15
+    assert '1M' in processes[0].cmd and '1MiB,32MiB' in processes[0].cmd
+    assert all('--cpass=0' in proc.cmd for proc in processes[1:])
+    assert all(proc.code is not None for proc in processes)
+    if len(processes)==5:
+        assert '-r1' in processes[4].cmd and '-n' in processes[4].cmd
     return reason,len(processes)
 
 assert timed_image([(1,0,100)]) == (None,1)
 assert timed_image([(1,None,25),(91,None,25)])[0].startswith('No recovery progress')
-assert timed_image([(50,0,25),(649,None,26),(650,None,27)]) == ('Recovery time limit reached',2)
-assert timed_image([(7190,0,25),(7200,None,30)]) == ('Recovery time limit reached',2)
-assert timed_image([(7200,None,40)]) == ('Recovery time limit reached',1)
-print('Recovery deadline, stall and clean-disc tests passed')
+assert timed_image([(10790,0,25),(10800,None,30)]) == ('Recovery time limit reached',2)
+assert timed_image([(10800,None,40)]) == ('Recovery time limit reached',1)
+assert timed_image([(1,0,10),(2,0,20),(1202,None,30),(2402,None,40),(2403,0,50)]) == (None,5)
+assert timed_image([(1,0,20),(301,None,21),(302,0,100)]) == (None,3)
+assert timed_image([(1,0,20),(2,0,21),(3,0,22),(4,0,23),(10800,None,24)]) == ('Recovery time limit reached',5)
+print('Balanced recovery, phase transitions, stall and clean-disc tests passed')
+
+# Use real GNU ddrescue against a synthetic bad range, making it readable
+# only for the final pass. All phases must reuse the same map and image.
+with tempfile.TemporaryDirectory() as tmp:
+    d = Path(tmp)
+    (d/'source').write_bytes(b'x' * (8 << 20))
+    (d/'faults').write_text('0x0 + 1\n0 1048576 +\n1048576 8192 -\n1056768 7331840 +\n')
+    for _, _, options in g['PHASES']:
+        errors = [] if '-r1' in options else ['-H', 'faults']
+        g['sp'].run(['ddrescue','-q','-b','2048',*errors,*options,'source','disc.iso','disc.map'],
+                    cwd=d, check=True)
+        if '-r1' not in options:
+            assert (d/'disc.iso').read_bytes() != (d/'source').read_bytes()
+    assert (d/'disc.iso').read_bytes() == (d/'source').read_bytes()
+print('Simulated damaged sectors recovered by final retry')

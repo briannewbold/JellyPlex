@@ -551,22 +551,32 @@ def disc_bytes():
     return int(Path("/sys/class/block", Path(DEV).name, "size").read_text()) * 512
 
 # Prioritize large readable regions. A drive may still block inside a kernel read.
-IMAGE_LIMIT = 2 * 60 * 60
-RETRY_LIMIT = 10 * 60
+IMAGE_LIMIT = 3 * 60 * 60
+SWEEP_LIMIT = SCRAPE_LIMIT = 20 * 60
 STALL_LIMIT = 90
+GAIN_WINDOW = 5 * 60
+MIN_GAIN = 10_000_000
+
+# Keep each invocation on its own phase, sharing the same ISO and mapfile.
+# In particular a timed-out sweep must not restart during scraping or retry.
+PHASES = (
+    ("Creating temporary ISO", None, ["-a", "1M", "-K", "1MiB,32MiB", "-n", "-N", "--no-trim"]),
+    ("Trimming damaged edges", None, ["--cpass=0", "-N", "-n"]),
+    ("Sweeping skipped regions", SWEEP_LIMIT, ["--cpass=0", "-n"]),
+    ("Scraping unreadable sectors", SCRAPE_LIMIT, ["--cpass=0", "--no-trim", "-N"]),
+    ("Retrying unreadable sectors", None, ["--cpass=0", "--no-trim", "-N", "-n", "-r1"]),
+)
 
 def image_disc(image, mapfile, size):
     start = last_gain = time.monotonic()
     written = 0
-    passes = [
-        ("Creating temporary ISO", ["-n", "-N", "--no-trim"]),
-        ("Retrying unreadable sectors", ["-r0"]),
-    ]
-    for retry, (message, options) in enumerate(passes):
+    for phase, (message, limit, options) in enumerate(PHASES):
+        window = time.monotonic()
+        baseline = written
         deadline = start + IMAGE_LIMIT
-        if retry:
-            deadline = min(deadline, time.monotonic() + RETRY_LIMIT)
-        if time.monotonic() >= deadline:
+        if limit:
+            deadline = min(deadline, window + limit)
+        if window >= deadline:
             return "Imaging time limit reached"
         report(message=message)
         cmd = ["ddrescue", "-q", "--mapfile-interval=2", "-b", "2048", *options,
@@ -578,14 +588,14 @@ def image_disc(image, mapfile, size):
                         code = proc.wait(timeout=2)
                     except sp.TimeoutExpired:
                         code = None
-                    progress = iso_progress(mapfile, size, retry, start)
+                    progress = iso_progress(mapfile, size, phase > 0, start)
                     now = time.monotonic()
                     if progress:
                         if progress["written"] > written:
                             written = progress["written"]
                             last_gain = now
                         detail = progress["isoDetail"]
-                        if retry:
+                        if phase:
                             detail = detail.split("   •")[0]
                         progress["isoDetail"] = f"{detail} · Limit in {clock(deadline-now)}"
                         report(**progress)
@@ -595,10 +605,16 @@ def image_disc(image, mapfile, size):
                         if written >= size:
                             return
                         break
-                    if now >= deadline:
+                    if now >= start + IMAGE_LIMIT:
                         return "Recovery time limit reached"
                     if now - last_gain >= STALL_LIMIT:
                         return "No recovery progress for 90 seconds"
+                    if now >= deadline:
+                        break
+                    if phase and now - window >= GAIN_WINDOW:
+                        if written - baseline < MIN_GAIN:
+                            break  # Move to the next strategy before wasting the full budget.
+                        window, baseline = now, written
             finally:
                 if proc.poll() is None:
                     proc.terminate()
