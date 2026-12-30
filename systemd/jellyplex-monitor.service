@@ -1,5 +1,5 @@
 [Unit]
-Description=MakeMKV read-only dashboard status
+Description=MakeMKV desktop status and Touch service requests
 
 [Service]
 ExecStart=/usr/bin/python -I /opt/jellyplex/monitor.py

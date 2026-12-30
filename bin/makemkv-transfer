@@ -199,13 +199,22 @@ def partial(src):
     key = hashlib.sha256(os.fsencode(src.relative_to(root))).hexdigest()
     return (staging if local else remote)/('.'+key+'.partial')
 
+def processing(stage, name, review=False):
+    if __name__ == '__main__':
+        try:
+            touch['write']('touch-processing',dict(stage=stage,name=name,review=review))
+        except OSError:
+            pass
+
 def copy_verified(src, original):
     review = ""
     if identity(src)!=original: raise ValueError("Source changed")
     if not original[2]: raise ValueError('Empty file')
     if os.getenv("MAKEMKV_VISION_MODEL"):
         signal.alarm(420)  # Bound frame extraction and local inference separately from copy stalls.
+    processing('Identifying metadata', src.name)
     out, review = identified_destination(src)
+    processing('Organizing ' + (category(src) or 'Movies'), out.name, bool(review))
     progress()
     print('Destination:', out, review)
     if identity(src)!=original:
@@ -392,6 +401,7 @@ def transfer(src, smb_online=True):
         if not available():
             raise IOError('Local library unavailable before cleanup')
     finish(src, original, copies)
+    processing('Verified in library', copies[0][0].name, bool(copies[0][2]))
 
 def main():
     signal.signal(signal.SIGALRM, stalled)
@@ -419,10 +429,15 @@ def main():
             if ready(src):
                 transfer(src, smb_online)
         except FileNotFoundError as e:
+            processing('Transfer failed · source retained',src.name)
             print('File missing. Rechecking queue next cycle', src, e)
         except OSError as e:
+            processing('Transfer failed · source retained',src.name)
             print('Kept local file for retry', src, e)
 
         except Exception as e:
+            processing('Transfer failed · source retained',src.name)
             print('Kept local file',src,e)
-if __name__=='__main__':main()
+if __name__=='__main__':
+    touch = runpy.run_path(str(Path(__file__).with_name('makemkv_touch.py')))
+    main()

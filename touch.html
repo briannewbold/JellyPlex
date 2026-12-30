@@ -1,0 +1,241 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JellyPlex Touch</title>
+<style>
+*{box-sizing:border-box;touch-action:manipulation}
+:root{color-scheme:dark;--ink:#f1f5ff;--sub:#a9bbd0;--mint:#70e0c3;--blue:#93baff;--edge:#2b3b52;--warn:#ffba87}
+body{background:radial-gradient(ellipse at 35% 0,#172842,transparent 60%),#090f19;color:var(--ink);margin:0;font:clamp(16px,1.6vw,21px)/1.3 system-ui;display:grid;height:100dvh;grid-template-rows:10% 1fr 12%;font-variant-numeric:tabular-nums}
+header,nav,.row,.actions{display:flex;align-items:center;gap:.7em}header,main,nav{padding-inline:2vw}
+header{font-weight:650}header b{font-size:1.3em;letter-spacing:-.045em}em{color:var(--blue);font-style:normal}
+small{font-size:.86em;color:var(--sub)}.spacer{flex:1}.online{color:var(--mint)}.warn{color:var(--warn)}
+main{overflow:auto;min-height:0;padding-block:4px 12px}section{display:grid;gap:1.8vh}
+.home{height:100%;grid-template-rows:minmax(0,1fr) 24% 17%}
+.pair,.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.3vw}
+.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+article,button,dialog{border-radius:17px;background:#131e2f;border:1px solid var(--edge);color:inherit;min-width:0}
+article,dialog{padding:1em}article{overflow-wrap:anywhere}
+button{padding:.6em 1em;min-height:48px;min-width:48px;font:inherit;font-weight:600;background:#22334c;cursor:pointer;border-radius:12px}
+button:active,.selected{background:#284866;border-color:#699ed2}button:disabled{opacity:.55}
+.primary{background:var(--mint);color:#0b2224}.danger{color:#ffb095}
+nav{background:#0c1422;border-top:1px solid var(--edge);justify-content:space-between;gap:6px}
+nav button{flex:1;background:transparent;border-color:transparent;color:var(--sub);display:flex;align-items:center;justify-content:center;gap:.6em;height:76%}
+nav .selected{color:var(--mint);background:#153537;border-color:#275450}
+svg{width:1.45em;height:1.45em;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.drive{display:flex;flex-direction:column;justify-content:space-between;background:linear-gradient(120deg,#192942,#111c2d);gap:.42em;min-height:218px}
+.drive:nth-child(even){--mint:#9bbfff}.drive h2{font-size:1.38em}.drive .row b{color:var(--mint)}
+.disc{border-radius:50%;width:1.7em;aspect-ratio:1;background:radial-gradient(circle,#142139 18%,transparent 20%),conic-gradient(#659cc2,#c3fff3,#7599d8,#c3fff3,#659cc2)}
+h2,h3,p{margin:0}h2,h3{letter-spacing:-.025em}.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+progress{width:100%;height:10px;display:block;accent-color:var(--mint);border:0;border-radius:8px;overflow:hidden;background:#344360}
+progress::-webkit-progress-bar{background:#344360}progress::-webkit-progress-value{background:var(--mint);border-radius:8px}
+.tiles button{text-align:left;display:grid;align-content:center;gap:.23em;background:#142034;border-radius:16px}
+.tiles strong{font-size:1.13em}.tiles span{color:var(--blue);font-size:.87em}.tiles small{font-weight:400}
+.summary{display:flex;align-items:center;gap:1.2em;text-align:left;background:#151f31}
+.stack{display:grid;gap:.8em;align-content:start}.actions{flex-wrap:wrap}.actions button{flex:auto}
+dialog{width:min(500px,92vw);padding:1.6em}dialog::backdrop{background:#030817cb}dialog p{margin:1em 0}
+#notice{position:fixed;bottom:13%;left:50%;transform:translateX(-50%);padding:12px 22px;background:#294359;border-radius:14px;z-index:3}
+#sleep{position:fixed;inset:0;background:black;border:0;border-radius:0;z-index:9;width:100%;height:100%}
+[hidden]{display:none!important}.kiosk,.kiosk *{cursor:none}
+@media(max-width:900px),(max-height:570px){.home{height:auto;grid-template-rows:auto}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}body{font-size:15px;grid-template-rows:58px 1fr 64px}}
+@media(max-width:700px){.pair{grid-template-columns:1fr}nav button{flex-direction:column;gap:0;font-size:13px;padding:3px}header b{font-size:1em}time{display:none}.summary{flex-wrap:wrap}}
+</style>
+<header><b>Jelly<em>Plex</em> Touch</b><span class="spacer"></span><small id="status"></small><time></time></header>
+<main></main><nav aria-label="Main"></nav>
+<dialog><h2></h2><p></p><div class="actions"><button id="back">Go back</button><button class="primary" id="confirm">Confirm</button></div></dialog>
+<div id="notice" role="status" hidden></div><button id="sleep" hidden aria-label="Wake display"></button>
+<script nonce="__NONCE__">
+'use strict'
+const $=s=>document.querySelector(s), main=$('main'),modal=$('dialog'),sleep=$('#sleep')
+const sim=location.protocol==='file:', api='/api/touch/v1/'
+const paths={
+ Home:'M3 10 12 3 21 10V21H15V14H9V21H3Z',
+ Rip:'M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12M5 10L9 5',
+ Queue:'M3 6H5M9 6H21M3 12H5M9 12H21M3 18H5M9 18H21',
+ Library:'M4 4V20M9 4V20M14 5L20 19',
+ Settings:'M3 7H9M13 7H21M3 17H13M17 17H21M9 4V10H13V4ZM13 14V20H17V14Z'}
+const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+const gb=n=>n==null?'Unavailable':(n/1e9).toFixed(1)+' GB'
+const val=(n,u='')=>n==null?'Unavailable':esc(n)+u
+const pct=f=>f==null?'':(100*f).toFixed(1)+'%'
+const bar=f=>'<progress max="1" value="'+(Math.min(1,Math.max(0,Number(f)))||0)+'"></progress>'
+const names={start:'Start',retry:'Retry',cancel:'Cancel',eject:'Eject',watch:'Start watcher',transfer:'Run transfers',refresh:'Refresh library','pause-auto':'Pause automatic ripping','enable-auto':'Enable automatic ripping',yes:'Recover',no:'Skip and eject'}
+const btn=(k,t,c='')=>'<button class="'+c+'" data-go="'+esc(k)+'">'+t+'</button>'
+let previous='',page='Home',data={drives:[],system:{}},servers={},offline=false,answer,toastTimer,sleepTimer
+const demo=()=>({monitor:true,running:true,automatic:true,mode:'movies',recovery:'enabled',rerip:'disabled',
+ drives:[{drive:'/dev/sr0',stage:'Ripping',name:'Northern Lights',fraction:.63,eta:498,written:14e9,size:22e9,actions:['cancel']},
+ {drive:'/dev/sr1',stage:'Recovering disc',message:'Creating temporary ISO',fraction:.35,isoStats:'2.8 of 8 GB written',isoDetail:'Avg 6 MB/s · First pass ETA 0:14:26',actions:['cancel']}],
+ queue:{online:true,active:'The Last Crossing.mkv',stage:'Verifying',fraction:.72,verified:3,remaining:'4m 30s',queue:[{name:'Dusk.mkv',size:6e9}]},
+ processing:{stage:'Organizing Movies',name:'Dusk.mkv'},system:{free:682e9,total:1e12,cpu:18,memory:32,temperature:44,links:['Ethernet'],smart:true},
+ services:{transfer:'active',timer:'active'},results:[]})
+if(sim){
+ data=demo()
+ servers={plex:{state:'Online',streams:1,libraries:3,playing:[{title:'Daybreak',transcode:true,percent:51}],scans:[]},jellyfin:{state:'Online',streams:0,movies:164,episodes:712,scans:[]}}
+}
+function notify(text){
+ const n=$('#notice'); n.textContent=text;n.hidden=false;clearTimeout(toastTimer)
+ toastTimer=setTimeout(()=>n.hidden=true,4500)
+}
+function drive(d,i,full){
+ const idle=d.stage.startsWith('Waiting for')&&!d.stage.includes('status')
+ const phase=d.stage==='Recovering disc'?d.message:idle?(d.media===4?'Disc ready':d.media===1||d.media===2?'Empty':'Checking drive'):d.stage
+ const title=d.stage==='Recovering disc'&&!d.name?'Temporary ISO · '+d.drive:idle&&d.error?(d.message?.startsWith('Cancelled')?'Cancelled':'Last operation failed'):idle?(d.media===4?'Disc detected':'Waiting for disc'):d.name||phase
+ const stats=d.isoStats&&d.stage==='Recovering disc'?d.isoStats:d.stage==='Ripping'?(d.count>1?'Title '+Number(d.position)+'/'+Number(d.count)+' · ':'')+gb(d.written)+' of '+gb(d.size)+' written':d.message||'Drive '+d.drive
+ const eta=d.stage==='Recovering disc'?d.isoDetail:d.eta!=null?'About '+Math.ceil(d.eta/60)+' min left':d.stage==='Ripping'?'Measuring ETA…':''
+ const controls=d.request&&d.stage==='Rescue?'?['yes','no']:d.actions||[]
+ return `<article class="drive">
+ <div class="row"><div class="disc"></div><b>Drive ${esc(+d.drive.slice(7)+1)}</b><small class="clip ${d.error?'warn':''}">${esc(phase)}</small><span class="spacer"></span><b>${pct(d.fraction)}</b></div>
+ <h2 class="${full?'':'clip'}">${esc(title)}</h2>
+ ${d.fraction!=null?bar(d.fraction):''}
+ <small class="${full?'':'clip'}">${esc(stats)}</small>
+ ${eta?'<small class="clip">'+esc(eta)+'</small>':''}
+ <div class="actions">${controls.map(a=>btn(a+':'+i,names[a],a==='cancel'?'danger':'primary')).join('')}${!full?data.running===false?btn('watch',names.watch):btn('Rip','Details'):''}</div>
+ </article>`
+}
+function tile(go,label,value,sub){
+ return `<button data-go="${go}"><span>${label}</span><strong class="clip">${esc(value)}</strong><small class="clip">${esc(sub)}</small></button>`
+}
+function mediaTile(k){
+ const s=servers[k]||{}
+ return tile('Library',k==='plex'?'Plex':'Jellyfin',s.streams==null?s.state||'Unavailable':s.streams+' streaming',s.streams==null?'Library details':s.state)
+}
+function drives(full){
+ return '<div class="pair">'+(data.drives.slice(0,full?undefined:2).map((d,i)=>drive(d,i,full)).join('')||
+ '<article><h2>'+(data.monitor?'No optical drives':'Monitor unavailable')+'</h2></article>')+
+ (data.running===false&&(!data.drives.length||full)?btn('watch',names.watch,'primary'):'')+'</div>'
+}
+function queueSummary(){
+ const q=data.queue
+ return `<button data-go="Queue" class="summary">${icon('Queue')} Queue · ${q?q.queue.length:'—'}<small class="clip spacer">${esc(!q?'Status unavailable':q.active?q.stage+' · '+q.active:q.online===false?'Storage offline':data.processing?.stage||'No active transfer')}</small><em>${q?.active?pct(q.fraction):q?q.verified+' verified':''} ›</em></button>`
+}
+function home(){
+ const m=data.system
+ return '<section class="home">'+drives(false)+'<div class="tiles">'+mediaTile('plex')+mediaTile('jellyfin')+
+ tile('Settings','Storage',m.free==null?'Unavailable':gb(m.free)+' free',m.total?gb(m.total)+' total':'Check mount')+
+ tile('Settings','System',val(m.cpu,'% CPU'),val(m.temperature,' °C')+' · RAM '+val(m.memory,'%'))+'</div>'+queueSummary()+'</section>'
+}
+function queue(){
+ const q=data.queue,p=data.processing
+ return `<section>${queueSummary()}<article class="stack">
+ ${p?'<p>Last processing update · '+esc(p.stage)+' · '+esc(p.name)+(p.review?' · Review metadata':'')+'</p>':''}
+ ${q?.active?bar(q.fraction)+'<p>'+esc(q.rate||'')+' · Queue ETA '+esc(q.remaining)+'</p>':''}
+ ${q?'<p>'+esc(q.title||'Library')+' · '+(q.online?'Online':'Storage unavailable')+'</p>':''}
+ ${btn('transfer',names.transfer)}</article>
+ ${(q?.queue||[]).map(x=>'<article>'+esc(x.name)+' · '+gb(x.size)+'</article>').join('')}
+ <h3>Recent rips</h3>${(data.results||[]).slice(-12).reverse().map(r=>'<p>'+esc(r.result)+' · '+esc(r.title)+'</p>').join('')}</section>`
+}
+function library(){
+ return '<div class="pair">'+['plex','jellyfin'].map(k=>{
+  const s=servers[k]||{}
+  return `<article class="stack"><h2>${k==='plex'?'Plex':'Jellyfin'}</h2>
+  <p>${esc(s.state||'Unavailable')}</p>
+  ${s.streams!=null?`<p>${s.streams} active streams · ${k==='plex'?s.libraries+' libraries':s.movies+' movies · '+s.episodes+' episodes'}</p>`:''}
+  ${s.sections?.length?'<small>'+esc(s.sections.join(' · '))+'</small>':''}
+  ${(s.playing||[]).map(x=>'<p>'+esc(x.title)+' · '+(x.transcode?'Transcoding '+val(x.percent,'%'):'Playing')+'</p>').join('')}
+  <h3>Library tasks</h3>${s.scans?s.scans.map(t=>'<p>'+esc(t.task)+' · '+val(t.percent,'%')+'</p>').join('')||'No active tasks':'Unavailable'}
+  ${s.state==='Online'?btn('refresh:'+k,names.refresh):''}</article>`
+ }).join('')+'</div>'
+}
+function settings(){
+ const m=data.system
+ return `<section><div class="pair"><article class="stack"><h2>Disc settings</h2>
+ <small>Only copy media you are authorized to rip. Changes apply to new jobs.</small>
+ ${data.automatic==null?'':btn(data.automatic?'pause-auto':'enable-auto',names[data.automatic?'pause-auto':'enable-auto'])}
+ ${['mode','recovery','rerip'].map(k=>data[k]?btn(k,k.toUpperCase()+' · '+esc(data[k])):'<p>'+k+' unavailable</p>').join('')}
+ </article><article class="stack"><h2>System</h2>
+ <p>CPU ${val(m.cpu,'%')} · ${val(m.temperature,' °C')} · RAM ${val(m.memory,'%')}</p>
+ <p>Storage · ${gb(m.free)} free / ${gb(m.total)}</p>
+ <p>SMART · ${m.smart==null?'Unavailable':m.smart?'Passed':'Failure reported'}</p>
+ <p>Network · ${m.links?esc(m.links.join(', ')||'No active link'):'Unavailable'}</p>
+ <p>Monitor · ${data.monitor?'Active':'Unavailable'}<br>Transfer · ${val(data.services?.transfer)} · Timer ${val(data.services?.timer)}</p>
+ </article></div><div class="actions">${btn('blank','Sleep display')}${btn('timeout','Auto blank · '+(minutes?minutes+' min':'Off'))}
+ ${sim?btn('reset','Reset simulation'):btn('maintenance','Dashboard')+btn('logout','Sign out')}</div></section>`
+}
+function render(){
+ $('#status').className=sim||offline||!data.monitor?'warn':'online'
+ $('#status').textContent=sim?'SIMULATION · Sample data':offline?'Disconnected':!data.monitor?'Monitor unavailable':data.last||(!data.running?'Watcher stopped':data.drives.length+' drives · '+(data.automatic?'Automatic':'Manual'))
+ $('nav').innerHTML=Object.keys(paths).map(k=>btn(k,icon(k)+k,k===page?'selected':'')).join('')
+ const html=({Home:home,Rip:()=>'<section>'+drives(true)+queueSummary()+'</section>',Queue:queue,Library:library,Settings:settings})[page]()
+ if(main.dataset.page!==page || previous!==html){main.innerHTML=html;previous=html;main.dataset.page=page}
+}
+function simulate(action,d,target,choice){
+ if(action==='cancel') Object.assign(d,{stage:'Waiting for next disc',media:4,actions:['retry','eject'],error:true,message:'Cancelled',fraction:null})
+ if(action==='eject') Object.assign(d,{stage:'Waiting for disc',media:1,error:false,actions:[],message:'Tray empty',fraction:null})
+ if(action==='retry'||action==='start') Object.assign(d,{stage:'Ripping',fraction:.01,actions:['cancel'],error:false,written:1e8,eta:1234})
+ if(action.endsWith('-auto')) data.automatic=action==='enable-auto'
+ if(choice) data[action]=choice
+ if(action==='refresh') servers[target].scans=[{task:'Library scan',percent:12}]
+ if(action==='transfer') data.queue.stage='Uploading'
+ if(action==='reset') location.reload()
+}
+async function request(path,options){
+ const response=await fetch(path,{...options,signal:AbortSignal.timeout(8500)})
+ if(response.status===401){location.replace('/touch');throw Error('Sign in again')}
+ if(!response.ok)throw Error(response.status===409?'State changed. Check the drive.':'Request failed · '+response.status)
+ return response
+}
+async function submit(action,target,d,choice){
+ try{
+  if(sim) simulate(action,d,target,choice)
+  else if(action==='logout'){
+   await request('/logout',{method:'POST'});location.replace('/touch');return
+  }else if(choice||action==='yes'||action==='no'){
+   await request(choice?'/'+action:'/rescue',{method:'POST',body:new URLSearchParams(choice?{[action]:choice}:{token:d.request,answer:action})})
+  }else{
+   await request(api+'control',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action,drive:d?.drive,revision:d?.revision,server:target,confirm:true})})
+  }
+  notify(sim?'Simulation updated':'Request accepted')
+  if(!sim){load();if(action==='refresh')loadLibrary()}
+ }catch(e){notify(e.message)}
+ render()
+}
+document.addEventListener('click',event=>{
+ const command=event.target.closest('[data-go]')?.dataset.go
+ if(!command)return
+ const [a,t]=command.split(':')
+ if(Object.hasOwn(paths,a)){page=a;render();main.scrollTop=0;return}
+ if(a==='blank'){sleep.hidden=false;return}
+ if(a==='timeout'){
+  minutes=({0:5,5:15,15:30,30:0})[minutes]??0
+  localStorage.setItem('blankMinutes',minutes);arm();render();return
+ }
+ if(a==='maintenance'){location.assign('/');return}
+ const d=data.drives[t]
+ const choice=a==='mode'?(data.mode==='movies'?'episodes':'movies'):['rerip','recovery'].includes(a)?(data[a]==='enabled'?'disabled':'enabled'):null
+ const label=choice?'Set '+a+' to '+choice:names[a]||a
+ $('dialog h2').textContent=label+(d?' · '+d.drive:t?' · '+t:'')+'?'
+ $('dialog p').textContent=a==='cancel'?'Stops this job and discards any temporary ISO. Partial rips stay outside the transfer queue.':
+  a==='rerip'&&choice==='enabled'?'Verified re-rips may replace matching destination files.':
+  ['watch','start','retry','enable-auto'].includes(a)?'Only proceed with media you are authorized to copy.':'Confirm this change to continue.'
+ answer=()=>submit(a,t,d,choice)
+ modal.showModal()
+})
+$('#back').onclick=()=>modal.close()
+$('#confirm').onclick=()=>{modal.close();answer()}
+let minutes=Number(localStorage.getItem('blankMinutes')||0)
+function arm(){
+ clearTimeout(sleepTimer)
+ if(minutes)sleepTimer=setTimeout(()=>{if(modal.open)modal.close();sleep.hidden=false},minutes*60000)
+}
+sleep.onclick=()=>{sleep.hidden=true;arm()}
+document.addEventListener('pointerdown',arm)
+document.addEventListener('keydown',e=>{if(!sleep.hidden){e.preventDefault();sleep.hidden=true}arm()})
+if(location.search.includes('kiosk'))sessionStorage.setItem('kiosk','1')
+if(sessionStorage.getItem('kiosk'))document.body.classList.add('kiosk')
+let fetching=false,libraryBusy=false
+async function load(){
+ if(fetching)return
+ fetching=true
+ try{data=await (await request(api+'status')).json();offline=false}
+ catch{offline=true;data={drives:[],system:{}};servers={}}
+ finally{fetching=false;render()}
+}
+async function loadLibrary(){
+ if(libraryBusy)return
+ libraryBusy=true
+ try{servers=await (await request(api+'library')).json()}catch{servers={}}
+ finally{libraryBusy=false;render()}
+}
+function clock(){$('time').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
+clock();setInterval(clock,10000);arm();render()
+if(!sim){load();loadLibrary();setInterval(load,3000);setInterval(loadLibrary,12000)}
+</script></html>

@@ -31,6 +31,7 @@ progress::-webkit-progress-value{background:var(--accent);border-radius:6px}
 #alerts div{background:#142923;border:1px solid #80dcc0;box-shadow:0 8px 28px #0008;border-radius:14px;padding:16px;margin-top:8px;overflow-wrap:anywhere}
 #alerts .failed{background:#3b1e23;border-color:#ffa892}
 #notify{margin-top:14px}
+.touch-link{font-size:14px;padding:10px;border-radius:10px}
 #system{margin-left:auto}
 dialog{background:#141925;color:inherit;border:1px solid #ffffff29;border-radius:22px;padding:26px;width:min(420px,92vw)}
 dialog::backdrop{background:#050815bb}
@@ -135,6 +136,9 @@ function summary(id,display){
                 detail:title,progress:percent(block),meta:lines.join('\n')}
       }
       const waiting=stage.startsWith('Waiting') && stage!=='Waiting to scan'
+      if(waiting && block.includes('Cancelled. Partial rip')){
+        return {drive:'/dev/sr'+number,label:'Drive '+(Number(number)+1)+' · Cancelled',detail:title}
+      }
       const failed=stage==='Failed'||block.includes('Rip failed:')
       const state=waiting?'Waiting for disc':stage
       const detail=failed?(waiting?'Failed · ':'')+(title||'Unknown disc'):
@@ -157,7 +161,7 @@ function summary(id,display){
 }
 const ejecting=new Set()
 async function ejectDrive(drive,button){
-  if(ejecting.has(drive)) return
+  if(ejecting.has(drive) || !confirm('Eject '+drive+'?')) return
   ejecting.add(drive)
   button.disabled=true
   try{

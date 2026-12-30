@@ -1,4 +1,5 @@
-"""Publish only the two MakeMKV displays to the private JellyPlex runtime directory."""
+"""Publish desktop worker snapshots and handle allowlisted user service requests."""
+import subprocess
 import json, os, re, runpy, time, traceback
 from pathlib import Path
 from threading import Thread
@@ -7,6 +8,7 @@ BIN = Path(__file__).resolve().parent/'bin'
 os.environ.update(COLUMNS='94', LINES='1000')
 samples = {}
 automatic = runpy.run_path(str(BIN/'makemkv-automatic'))
+touch = automatic['touch']
 progress = None
 events = []
 finished = {}
@@ -55,10 +57,60 @@ def live_iso(app, proc, dev):
         pass
     return {}
 
+def drive_row(dev, state):
+    fields = ('stage','name','message','revision','media','error','fraction','size','position',
+              'count','isoTotal','written','isoStats','isoDetail','request','scan_mode')
+    row = {key:state[key] for key in fields if key in state}
+    row.setdefault('stage','Waiting for drive status')
+    row.update(drive=dev, actions=touch['actions'](state))
+    if row['stage'] in touch['IDLE']:
+        row.pop('fraction', None)
+    elif row['stage'] == 'Ripping':
+        elapsed = max(0, time.monotonic()-state['start'])
+        fraction = row.get('fraction',0)
+        if fraction and elapsed > 2:
+            row['eta'] = round(elapsed*(1-fraction)/fraction)
+        try:
+            row['written'] = sum(f.stat().st_size for f in Path(state['work']).glob('*.mkv'))
+        except OSError:
+            pass
+    return row
+
+def service_requests():
+    next_check = 0
+    while True:
+        if time.monotonic() >= next_check:
+            next_check = time.monotonic()+8
+            try:
+                status = subprocess.run(['systemctl','--user','is-active','makemkv-transfer.service',
+                    'makemkv-transfer.timer'],capture_output=True,text=True,timeout=3)
+                transfer,timer = status.stdout.splitlines()
+                touch['write']('touch-units',dict(transfer=transfer,timer=timer))
+            except (OSError,ValueError,subprocess.SubprocessError):
+                pass
+        action = touch['take']('touch-service')
+        if action in ('watch','transfer'):
+            cmd = ['systemctl','--user','start','--no-block','makemkv-transfer.service']
+            if action == 'watch':
+                cmd = ['systemd-run','--user','--collect','--unit=discport-ripper',
+                       '--setenv=MKV_HEADLESS=1',str(BIN/'makemkv-automatic')]
+            try:
+                subprocess.run(cmd,check=True,timeout=8)
+                result = action + ' requested'
+            except (OSError,subprocess.SubprocessError):
+                result = action + ' failed. Check the user service.'
+            try:
+                touch['write']('touch-result',result)
+            except OSError:
+                pass
+        time.sleep(.5)
+
 def drives():
     workers = list(processes('makemkv-automatic'))
     if not any(b'--watch' not in args for _,args in workers):
         samples.clear()
+        touch['write']('touch-drives',dict(running=False,drives=[
+            dict(drive=dev,stage='Watcher stopped',actions=[]) for dev in sorted(automatic['devices']())]))
         return 'Not running'
     states = {dev: {'stage':'Waiting for drive status'} for dev in sorted(automatic['devices']())}
     for proc,args in workers:
@@ -78,6 +130,8 @@ def drives():
                 states[dev] = state
         except (StopIteration,OSError,ValueError):
             continue
+    touch['write']('touch-drives',dict(running=True,drives=[
+        drive_row(dev,state) for dev,state in states.items()]))
     record_results(states)
     return automatic['dashboard'](states,samples,True)
 
@@ -88,7 +142,11 @@ def transfers():
         return 'Not running'
     if progress is None or progress['cfg']['selection']()!=progress['cfg']['selected']:
         progress = runpy.run_path(str(BIN/'makemkv-progress'))
-    return progress['draw']()
+    display = progress['draw']()
+    data = progress['render'].__globals__['gui_status'].copy()
+    data.pop('location',None)
+    touch['write']('touch-queue',data)
+    return display
 
 def publish(name, render):
     path = Path('/run/jellyplex')/(name+'.json')
@@ -109,5 +167,6 @@ def publish(name, render):
         time.sleep(3)
 
 if __name__ == '__main__':
+    Thread(target=service_requests,daemon=True).start()
     Thread(target=publish,args=('transfers',transfers),daemon=True).start()
     publish('automatic',drives)

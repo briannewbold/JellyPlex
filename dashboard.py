@@ -9,6 +9,7 @@ from aiohttp import web, ClientSession, UnixConnector, WSMsgType
 
 import html, os, pwd
 
+touch = runpy.run_path(str(Path(__file__).with_name('touch.py')))
 settings = json.loads(Path('/etc/jellyplex/settings.json').read_text())
 salt, digest = map(bytes.fromhex, Path('/etc/jellyplex/dashboard.hash').read_text().strip().split(':'))
 
@@ -103,6 +104,24 @@ async def handle(req):
     for old,(_,end) in list(sessions.items()):
         if end<=now: sessions.pop(old,None)
     error=''
+    touch_enabled = not Path('/etc/jellyplex/touch-disabled').is_file()
+    if not touch_enabled and (req.path=='/touch' or req.path.startswith('/api/touch/')):
+        raise web.HTTPNotFound()
+    if req.path.startswith('/api/touch/'):
+        if not valid(key,ip): raise web.HTTPUnauthorized()
+        if req.method=='GET' and req.path=='/api/touch/v1/status':
+            return await touch['status'](settings,mode)
+        if req.method=='GET' and req.path=='/api/touch/v1/library':
+            return await touch['library'](settings)
+        if req.method=='POST' and req.path=='/api/touch/v1/control':
+            if req.content_type != 'application/json': raise web.HTTPBadRequest()
+            try:
+                return await touch['control'](await req.json(),settings)
+            except ValueError:
+                raise web.HTTPBadRequest()
+            except OSError:
+                raise web.HTTPServiceUnavailable()
+        raise web.HTTPNotFound()
     if req.method=='POST':
         if req.path == '/rescue':
             if not valid(key, ip): raise web.HTTPUnauthorized()
@@ -117,6 +136,13 @@ async def handle(req):
             drive = (await req.post()).get('drive')
             if not isinstance(drive, str) or not re.fullmatch(r'/dev/sr[0-9]+', drive):
                 raise web.HTTPBadRequest()
+            snapshot = touch['read']('touch-drives')
+            if snapshot is None:
+                raise web.HTTPServiceUnavailable()
+            if snapshot.get('running'):
+                row = next((d for d in snapshot['drives'] if d['drive']==drive),None)
+                if not row or 'eject' not in row.get('actions',[]): raise web.HTTPConflict()
+                return await touch['control'](dict(action='eject',drive=drive,revision=row['revision'],confirm=True),settings)
             if not Path(drive).is_block_device():
                 raise web.HTTPNotFound()
             try:
@@ -152,7 +178,7 @@ async def handle(req):
             response=web.HTTPSeeOther('/')
             response.del_cookie(cookie,path='/',secure=True)
             raise response
-        if req.path!='/login': raise web.HTTPNotFound()
+        if req.path not in ('/login','/touch'): raise web.HTTPNotFound()
         while attempts and attempts[0]<now-60: attempts.popleft()
         if len(attempts)>=5: raise web.HTTPTooManyRequests(text='Wait a minute and try again.')
         attempts.append(now)
@@ -161,7 +187,7 @@ async def handle(req):
             sessions.pop(key,None)
             key=secrets.token_urlsafe(32)
             sessions[key]=(ip,now+3600)
-            response=web.HTTPSeeOther('/')
+            response=web.HTTPSeeOther('/touch' if req.path=='/touch' else '/')
             response.set_cookie(cookie,key,secure=True,httponly=True,samesite='Strict',max_age=3600)
             raise response
         error='<p>Sign-in failed.</p>'
@@ -194,8 +220,17 @@ async def handle(req):
     if settings['terminal'] and req.path in ('/agent/','/agent/token','/agent/ws'):
         if not signed: raise web.HTTPUnauthorized(text='Sign in at the dashboard first.')
         return await terminal(req,key)
+    if req.path=='/touch':
+        nonce=secrets.token_urlsafe(24)
+        file='touch.html' if signed else 'touch-login.html'
+        body=Path(__file__).with_name(file).read_text().replace('__NONCE__',nonce).replace('__ERROR__',error)
+        return web.Response(text=body, content_type='text/html',headers={
+            'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+            'Content-Security-Policy':f"default-src 'none'; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
     if req.path not in ('/','/login'): raise web.HTTPNotFound()
     account='<button id="system">System</button><form method="post" action="/logout"><button>Sign out</button></form>' if signed else ''
+    if signed and touch_enabled:
+        account = '<a class="touch-link" href="/touch">Touch</a>' + account
     if not settings['power']:
         account = account.replace('<button id="system">System</button>', '')
     body=head.replace('__ACCOUNT__',account)+(home if signed else login)+foot

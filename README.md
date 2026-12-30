@@ -9,6 +9,7 @@ A huge shoutout to [@dhh](https://github.com/dhh), David Heinemeier Hansson, the
 - **MakeMKV Automatic** watches optical drives while its window is open. One drive scans at a time. Other drives show **Waiting to scan** and can rip concurrently once scanned. A 15-second prompt lets you select all titles of at least 20 minutes when there are several. The default is the longest title.
 - **MakeMKV Transfers** resumes partial copies, checks SHA-256 and retries offline destinations. Press **D** to switch destinations. Closing Transfers leaves the background timer running.
 - **JellyPlex Dashboard** shows drive activity, transfer progress, completion alerts and links to your selected media servers. The Codex terminal and system power controls are optional.
+- **[JellyPlex Touch](TOUCH.md)** adds a touch-first view at `/touch`, with per-drive controls, queue and library status, an optional Omarchy kiosk and a [hardware-free preview](TOUCH.md#preview-without-hardware). See the [roadmap](ROADMAP.md) for device verification.
 
 ## Desktop app and recovery
 

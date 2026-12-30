@@ -16,12 +16,18 @@ BASE = ["makemkvcon", "-r", "--minlength=0", "--progress=-same"]
 import json
 from collections import deque
 
+import secrets
+import threading
+from contextlib import contextmanager
+touch = runpy.run_path(str(Path(__file__).with_name("makemkv_touch.py")))
 snapshot = {}
 panel = os.getenv("MKV_PANEL") if DEV else None
 
 def report(stage=None, **fields):
     if stage in ("Waiting to scan", "Scanning"):
         snapshot.clear()
+    if stage or "media" in fields:
+        snapshot["revision"] = secrets.token_hex(12)
     if stage:
         snapshot.update(stage=stage)
     snapshot.update(fields)
@@ -223,9 +229,37 @@ def note(msg):
     if not DEV: print(msg)
     sp.Popen(["notify-send", "-a", APP, "-i", "makemkv", APP, msg])
 
+class Cancelled(Exception):
+    pass
+
+@contextmanager
+def cancellable(proc):
+    # Only terminate this worker's own subprocess during a reversible stage.
+    stop = threading.Event()
+    cancelled = threading.Event()
+    def watch_cancel():
+        while not stop.wait(.4):
+            if touch['command'](DEV, snapshot) == 'cancel':
+                cancelled.set()
+                proc.terminate()
+                if not stop.wait(8) and proc.poll() is None:
+                    proc.kill()
+                return
+    thread = threading.Thread(target=watch_cancel, daemon=True)
+    if panel:
+        thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if panel:
+            thread.join()
+        if cancelled.is_set():
+            raise Cancelled()
+
 def run(args, log):
     pct = -1
-    with sp.Popen(BASE + args, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace") as proc:
+    with sp.Popen(BASE + args, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace") as proc, cancellable(proc):
         try:
             for line in proc.stdout:
                 log.write(line)
@@ -451,8 +485,6 @@ def finish(target):
     report(message=snapshot.get("message","") + " Queued for transfer.")
     sp.run(["systemctl","--user","start","--no-block","makemkv-transfer.service"])
 
-from contextlib import contextmanager
-
 @contextmanager
 def shared_lock(filename=".allocation.lock"):
     with (ROOT/filename).open("a") as lock:
@@ -521,7 +553,7 @@ def rescue(scan_mode=None):
                                     ("-r2", "Retrying unreadable sectors")):
                 report(message=message)
                 with sp.Popen(["ddrescue", "-q", "--mapfile-interval=2", "-b", "2048", option, DEV,
-                               str(image), str(mapfile)]) as proc:
+                               str(image), str(mapfile)]) as proc, cancellable(proc):
                     try:
                         while True:
                             try:
@@ -576,8 +608,24 @@ def watch(armed):
             if not armed and not snapshot.get("name") and not snapshot.get("error"):
                 report(message="")
             armed=True
-        if armed and state==4:
+        if panel and snapshot.get("media") != state:
+            report(media=state)
+        action = touch['command'](DEV, snapshot) if panel else None
+        if action == "eject":
+            armed = False
+            try:
+                sp.run(["eject", DEV], check=True, timeout=20)
+                report(message="Disc ejected.")
+            except (OSError, sp.SubprocessError):
+                report(message="Eject failed", error=True)
+            continue
+        if armed and state == 4 and touch['AUTO'].is_file():
+            armed = False
+            report(message="Disc ready. Tap Start to rip.")
+        if (armed or action in ("start","retry")) and state==4:
             armed=False
+            snapshot.clear()
+            report("Detecting disc", error=False, message="")
             time.sleep(3)
             reservation = None
             try:
@@ -586,10 +634,14 @@ def watch(armed):
                     if mode['read_recovery']() == 'enabled':
                         try:
                             rescue(mode['read']())
+                        except Cancelled:
+                            raise
                         except Exception as error:
                             failed(f"Recovery failed: {error}")
                     else:
                         rip()
+            except Cancelled:
+                report(message="Cancelled. Partial rip excluded from transfer.", error=True, work=None)
             except Exception as e:
                 if reservation:
                     reservation.close()
@@ -601,11 +653,13 @@ def watch(armed):
                         rescue(snapshot.get("scan_mode"))
                     else:
                         failed(e)
+                except Cancelled:
+                    report(message="Cancelled. Partial rip excluded from transfer.", error=True, work=None)
                 except Exception as recovery_error:
                     failed(f"Recovery failed: {recovery_error}")
             finally:
                 if reservation: reservation.close()
-            report("Waiting for next disc")
+            report("Waiting for next disc", media=0)
         time.sleep(1)
 
 def devices():

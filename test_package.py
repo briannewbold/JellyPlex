@@ -34,6 +34,9 @@ async def dashboard(cfg):
     app['sessions']['test'] = ('127.0.0.1', float('inf'))
     req = make_mocked_request('GET','/',headers={'Host':'localhost:8443','Cookie':'__Host-jellyplex=test'})
     req._cache['remote'] = '127.0.0.1'
+    app['touch']['read'].__globals__['ROOT'] = Path.home()/'isolated-monitor'
+    app['touch']['read'].__globals__['ROOT'].mkdir(exist_ok=True)
+    app['touch']['write']('touch-drives',dict(running=False,drives=[]))
     post = make_mocked_request('POST','/eject',headers={
         'Host':'localhost:8443','Origin':'https://localhost:8443','Cookie':'__Host-jellyplex=test'})
     post._cache['remote'] = '127.0.0.1'

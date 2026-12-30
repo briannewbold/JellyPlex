@@ -120,7 +120,7 @@ if [[ -f /etc/jellyplex/settings.json ]]; then
   transfer_busy && { systemctl --user start makemkv-transfer.timer; fail "Transfer running. Retry later."; }
 fi
 sudo install -d -m755 /opt/jellyplex/bin /etc/jellyplex
-sudo install -m644 dashboard.py monitor.py index.html /opt/jellyplex/
+sudo install -m644 dashboard.py monitor.py touch.py touch.html touch-login.html index.html /opt/jellyplex/
 sudo install -m755 bin/makemkv-* /opt/jellyplex/bin/
 sudo install -m644 bin/makemkv_*.py /opt/jellyplex/bin/
 sudo install -o "$user" -m600 "$tmp/settings.json" "$tmp/dashboard.hash" /etc/jellyplex/

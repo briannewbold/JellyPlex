@@ -36,3 +36,5 @@ assert.equal(recovery[1].label,'Drive 2 · Retrying unreadable sectors')
 assert.equal(recovery[1].detail,'Movie')
 assert.match(recovery[1].meta,/4.00 MB unread.*ETA unknown/)
 assert.equal(summary('automatic','MakeMKV\n/dev/sr0   •   Recovering disc\nCreating temporary ISO')[0].progress,undefined)
+
+assert.equal(summary('automatic','MakeMKV\n/dev/sr0   •   Waiting for next disc    Movie\nCancelled. Partial rip excluded from transfer.')[0].label,'Drive 1 · Cancelled')

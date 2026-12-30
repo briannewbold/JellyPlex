@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Optional per-user display only. Never start, stop or reconfigure the media server.
+set -euo pipefail
+umask 077
+base=$HOME/.local/bin
+units=$HOME/.config/systemd/user
+unit=jellyplex-touch.service
+start=$HOME/.config/hypr/autostart.lua
+entry='o.launch_on_start("systemctl --user start jellyplex-touch.service") -- JellyPlex Touch'
+prefs=$HOME/.config/jellyplex-touch
+autostart() {
+  if [[ $1 == on ]]; then
+    mkdir -p "$(dirname "$start")"
+    grep -Fxq "$entry" "$start" 2>/dev/null || printf '\n%s\n' "$entry" >> "$start"
+  elif [[ $1 == off ]]; then
+    if [[ -f $start ]]; then
+      python - "$start" "$entry" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+p.write_text(''.join(line for line in p.read_text().splitlines(True) if line.rstrip()!=sys.argv[2]))
+PY
+    fi
+  else exit 2; fi
+}
+case ${1:-} in
+  install)
+    mkdir -p "$units" "$base" "$prefs"
+    if [[ ! $0 -ef $base/jellyplex-touch ]]; then
+      install -m755 "$0" "$base/jellyplex-touch"
+    fi
+    cat > "$units/$unit" <<'UNIT'
+[Unit]
+Description=JellyPlex Touch kiosk
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+[Service]
+ExecStart=%h/.local/bin/jellyplex-touch run
+Restart=always
+RestartSec=6
+UMask=0077
+UNIT
+    systemctl --user daemon-reload
+    ;;
+  autostart) autostart "${2:-}" ;;
+  start|stop|restart) systemctl --user "$1" "$unit" ;;
+  display)
+    mkdir -p "$prefs"
+    if [[ ${2:-} == off ]]; then
+      rm -f -- "$prefs/display"
+    else
+      [[ ${2:-} =~ ^[A-Za-z0-9_-]+$ && ${3:-} =~ ^[1-9][0-9]{1,4}$ ]] || exit 2
+      printf '%s %s\n' "$2" "$3" > "$prefs/display"
+    fi
+    ;;
+  run)
+    browser=$(command -v chromium || command -v google-chrome-stable)
+    url=https://localhost:8443/touch?kiosk
+    curl --max-time 6 --cacert /etc/jellyplex/server.crt -fsS "$url" >/dev/null
+    if [[ -f $prefs/display ]]; then
+      read -r output seconds < "$prefs/display"
+      [[ $output =~ ^[A-Za-z0-9_-]+$ && $seconds =~ ^[1-9][0-9]{1,4}$ ]] || exit 2
+      command -v swayidle >/dev/null
+      command -v hyprctl >/dev/null
+      off="hyprctl dispatch 'hl.dsp.dpms({ action = \"disable\", monitor = \"$output\" })'"
+      on="hyprctl dispatch 'hl.dsp.dpms({ action = \"enable\", monitor = \"$output\" })'"
+      swayidle -w timeout "$seconds" "$off" resume "$on" &
+    fi
+    exec "$browser" --kiosk --ozone-platform=wayland --no-first-run --no-default-browser-check \
+      --disable-session-crashed-bubble --user-data-dir="$HOME/.local/state/jellyplex-touch/browser" "$url"
+    ;;
+  remove)
+    autostart off
+    systemctl --user stop "$unit" || true
+    rm -f -- "$units/$unit" "$base/jellyplex-touch" "$prefs/display"
+    systemctl --user daemon-reload
+    ;;
+  *) echo 'Usage: touch-kiosk install | autostart on|off | display OUTPUT SECONDS | display off | start | stop | restart | remove'; exit 2 ;;
+esac
