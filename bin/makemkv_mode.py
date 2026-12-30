@@ -63,14 +63,14 @@ from contextlib import contextmanager
 RESCUE_SECONDS = 45
 
 @contextmanager
-def rescue_request(drive, name):
+def rescue_request(drive, name, resume=False):
     token = secrets.token_hex(16)
     path = PATH.with_name('rescue-' + token)
-    deadline = time.monotonic() + RESCUE_SECONDS
+    deadline = time.monotonic() + (30 if resume else RESCUE_SECONDS)
     with path.open('x+') as stream:
         try:
             print(json.dumps(dict(token=token, drive=drive, name=name,
-                                  deadline=deadline)), file=stream, flush=True)
+                                  deadline=deadline, resume=resume)), file=stream, flush=True)
             yield token, deadline
         finally:
             path.unlink(missing_ok=True)
@@ -85,7 +85,8 @@ def rescue_state(token, answer=None):
             choice = stream.readline().strip()
             remaining = request.pop('deadline') - time.monotonic()
             if answer is not None:
-                if choice or remaining <= 0 or answer not in ('yes','no'):
+                negative = 'fresh' if request.get('resume') else 'no'
+                if choice or remaining <= 0 or answer not in ('yes', negative):
                     return None
                 stream.seek(0, 2)
                 print(answer, file=stream, flush=True)
@@ -120,3 +121,52 @@ def dashboard_urls(networks=None):
     except (OSError,ValueError,KeyError,subprocess.SubprocessError):
         pass
     return list(dict.fromkeys(urls))
+
+# Private state is visible to both the user worker and ProtectHome dashboard.
+import os
+import shutil
+
+def recovery_root():
+    return PATH.with_name('recoveries')
+
+@contextmanager
+def locked_recovery(key, create=False):
+    """Only accept opaque cache IDs. Recheck identity after taking the lock."""
+    if not isinstance(key, str) or not re.fullmatch(r'[1-9][0-9]{0,14}-[0-9a-f]{32}', key):
+        yield None
+        return
+    folder = recovery_root() / key
+    if create:
+        folder.mkdir(mode=0o700, parents=True)
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        yield None
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ready = os.path.samestat(os.fstat(fd), folder.lstat())
+        except (BlockingIOError, FileNotFoundError):
+            ready = False
+        yield folder if ready else None
+    finally:
+        os.close(fd)
+
+def saved_recoveries():
+    rows = []
+    for entry in recovery_root().glob('*'):
+        with locked_recovery(entry.name) as folder:
+            if folder:
+                files = [p.lstat() for p in folder.iterdir()]
+                rows.append(dict(id=entry.name, size=int(entry.name.split('-')[0]),
+                                 allocated=sum(st.st_blocks * 512 for st in files),
+                                 updated=int(max((st.st_mtime for st in files), default=folder.stat().st_mtime))))
+    return sorted(rows, key=lambda row: row['updated'], reverse=True)
+
+def delete_recovery(key):
+    with locked_recovery(key) as folder:
+        if not folder:
+            return False
+        shutil.rmtree(folder)
+        return True

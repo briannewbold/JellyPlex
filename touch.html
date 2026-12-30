@@ -80,7 +80,7 @@ function drive(d,i,full){
  const title=d.stage==='Recovering disc'&&!d.name?'Temporary ISO · '+d.drive:idle&&d.error?(d.message?.startsWith('Cancelled')?'Cancelled':'Last operation failed'):idle?(d.media===4?'Disc detected':'Waiting for disc'):d.name||phase
  const stats=d.isoStats&&d.stage==='Recovering disc'?d.isoStats:d.stage==='Ripping'?(d.count>1?'Title '+Number(d.position)+'/'+Number(d.count)+' · ':'')+gb(d.written)+' of '+gb(d.size)+' written':d.message||'Drive '+d.drive
  const eta=d.stage==='Recovering disc'?d.isoDetail:d.eta!=null?'About '+Math.ceil(d.eta/60)+' min left':d.stage==='Ripping'?'Measuring ETA…':''
- const controls=d.request&&d.stage==='Rescue?'?['yes','no']:d.actions||[]
+ const controls=d.request&&d.stage==='Resume?'?['yes','fresh']:d.request&&d.stage==='Rescue?'?['yes','no']:d.actions||[]
  return `<article class="drive">
  <div class="row"><div class="disc"></div><b>Drive ${esc(+d.drive.slice(7)+1)}</b><small class="clip ${d.error?'warn':''}">${esc(phase)}</small><span class="spacer"></span><b>${pct(d.fraction)}</b></div>
  ${full&&!idle&&d.scan_mode?'<small>'+esc(d.scan_mode)+' · Re-rip '+val(d.rerip)+' · Recovery '+val(d.recovery)+'</small>':''}
@@ -88,7 +88,7 @@ function drive(d,i,full){
  ${d.fraction!=null?bar(d.fraction):''}
  <small class="${full?'':'clip'}">${esc(stats)}</small>
  ${eta?'<small class="clip">'+esc(eta)+'</small>':''}
- <div class="actions">${controls.map(a=>btn(a+':'+i,names[a],a==='cancel'?'danger':'primary')).join('')}${!full?data.running===false?btn('watch',names.watch):btn('Rip','Details'):''}</div>
+ <div class="actions">${controls.map(a=>btn(a+':'+i,d.stage==='Resume?'?(a==='yes'?'Resume':'Delete and restart'):names[a],a==='cancel'?'danger':'primary')).join('')}${!full?data.running===false?btn('watch',names.watch):btn('Rip','Details'):''}</div>
  </article>`
 }
 function tile(go,label,value,sub){
@@ -178,7 +178,7 @@ async function submit(action,target,d,choice){
   if(sim) simulate(action,d,target,choice)
   else if(action==='logout'){
    await request('/logout',{method:'POST'});location.replace('/touch');return
-  }else if(choice||action==='yes'||action==='no'){
+  }else if(choice||action==='yes'||action==='no'||action==='fresh'){
    await request(choice?'/'+action:'/rescue',{method:'POST',body:new URLSearchParams(choice?{[action]:choice}:{token:d.request,answer:action})})
   }else{
    await request(api+'control',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -202,9 +202,9 @@ document.addEventListener('click',event=>{
  if(a==='maintenance'){location.assign('/');return}
  const d=data.drives[t]
  const choice=a==='mode'?(data.mode==='movies'?'episodes':'movies'):['rerip','recovery'].includes(a)?(data[a]==='enabled'?'disabled':'enabled'):null
- const label=choice?'Set '+a+' to '+choice:names[a]||a
+ const label=a==='fresh'?'Delete saved recovery and start fresh':a==='yes'&&d?.stage==='Resume?'?'Resume recovery':choice?'Set '+a+' to '+choice:names[a]||a
  $('dialog h2').textContent=label+(d?' · '+d.drive:t?' · '+t:'')+'?'
- $('dialog p').textContent=a==='cancel'?'Stops this job and discards any temporary ISO. Partial rips stay outside the transfer queue.':
+ $('dialog p').textContent=a==='cancel'?'Stops this job and keeps recovered sectors for later. Partial rips stay outside the transfer queue.':
   a==='rerip'&&choice==='enabled'?'Verified re-rips may replace matching destination files.':
   ['watch','start','retry','enable-auto'].includes(a)?'Only proceed with media you are authorized to copy.':'Confirm this change to continue.'
  answer=()=>submit(a,t,d,choice)

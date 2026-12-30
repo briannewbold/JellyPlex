@@ -128,3 +128,48 @@ with tempfile.TemporaryDirectory() as tmp:
             assert (d/'disc.iso').read_bytes() != (d/'source').read_bytes()
     assert (d/'disc.iso').read_bytes() == (d/'source').read_bytes()
 print('Simulated damaged sectors recovered by final retry')
+
+# A cancelled session must be usable on another drive. Never use size alone.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    device = root/'second-drive'
+    data = g['os'].urandom(65536)
+    device.write_bytes(data)
+    g.update(ROOT=root, DEV=str(device), disc_bytes=lambda:len(data), drive_status=lambda:4)
+    mode['read'].__globals__['PATH'] = root/'mode'
+    def interrupted(image, mapfile, size):
+        image.write_bytes(data[:32768])
+        mapfile.write_text('0 ? 1\n0 32768 +\n32768 32768 ?\n')
+        raise KeyboardInterrupt
+    with patch.dict(g, image_disc=interrupted):
+        try:
+            g['rescue']()
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError('Expected cancellation')
+    key = mode['saved_recoveries']()[0]['id']
+    folder = mode['recovery_root']()/key
+    assert g['matches_disc'](folder,len(data))
+    device.write_bytes(g['os'].urandom(len(data)))
+    assert not g['matches_disc'](folder,len(data))
+    device.write_bytes(data)
+    with patch('time.monotonic',side_effect=[10,40]):
+        assert g['ask_resume'](32768)
+    with patch.dict(g, ask_resume=lambda _:True):
+        with g['recovery_folder'](len(data)) as resumed:
+            assert (resumed/'disc.iso').read_bytes()==data[:32768]
+            assert not mode['delete_recovery'](resumed.name)
+            assert not mode['saved_recoveries']()
+        assert not mode['delete_recovery'](key)
+    def fresh(_):
+        item, = mode['pending_rescues']()
+        assert item['resume'] and 29 < item['remaining'] <= 30
+        assert not mode['rescue_state'](item['token'], 'no')
+        assert mode['rescue_state'](item['token'], 'fresh')
+    with patch('time.sleep', fresh):
+        with g['recovery_folder'](len(data)) as new:
+            assert not resumed.exists() and not (new/'disc.map').exists()
+    assert not mode['delete_recovery']('../mode')
+    assert mode['delete_recovery'](new.name)
+print('Cancellation, cross-drive identity, resume timeout, fresh start and locked cleanup passed')

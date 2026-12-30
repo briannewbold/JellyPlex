@@ -60,6 +60,19 @@ async def dashboard(path):
     assert (await request('enabled',field='recovery')).status==200
     assert json.loads((await request()).text)['recovery']=='enabled'
     assert (await request('disabled',field='recovery')).status==200
+    cache = app['mode']['recovery_root']()
+    item = cache / ('65536-' + 'a'*32)
+    item.mkdir(parents=True)
+    (item/'disc.iso').write_bytes(b'x'*2048)
+    deletion = dict(confirm='delete', id=item.name)
+    assert json.loads((await request()).text)['savedRecoveries'][0]['id'] == item.name
+    assert (await request(deletion,field='delete-recovery',key='bad')).status == 401
+    assert (await request(deletion,field='delete-recovery',origin='https://other')).status == 403
+    assert (await request(dict(id=item.name),field='delete-recovery')).status == 400
+    with app['mode']['locked_recovery'](item.name):
+        assert (await request(deletion,field='delete-recovery')).status == 409
+    assert (await request(deletion,field='delete-recovery')).status == 204
+    assert not item.exists()
     with app['mode']['rescue_request']('/dev/sr0','Demo') as (token, deadline):
         prompt = json.loads((await request()).text)['rescues'][0]
         assert prompt['token']==token and 44 < prompt['remaining'] <= 45
@@ -111,6 +124,9 @@ g['main']()
 
 with tempfile.TemporaryDirectory() as temp:
     path = Path(temp)/'rip-mode'
-    asyncio.run(dashboard(path))
+    async def inline(func, *args):
+        return func(*args)
+    with patch("asyncio.to_thread", inline):
+        asyncio.run(dashboard(path))
     terminal(path)
     assert path.read_text().strip() == 'episodes'

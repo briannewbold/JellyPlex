@@ -36,7 +36,7 @@ Complete the MakeMKV license and server setup in the [first-run guide](README.md
 - Home shows up to two drives. Rip lists all drives. Start watcher launches the same transient user service as JellyPlex Rip. That action enables watching for new media. For manual operation choose **Pause automatic ripping** in Settings first.
 - Automatic mode is initially enabled for compatibility. A change affects future insertions and leaves current jobs alone. A disc already inserted when watching starts needs **Start** or reinsertion. Only process media you are authorized to copy.
 - MakeMKV reports disc titles after scanning. During ISO creation, recovered bytes and the first-pass ETA exclude unreadable ranges and later retries. Title ETA is extrapolated from elapsed time and reported progress. A stalled or early scan may have no estimate.
-- Cancel is available only during scan, imaging and ripping. It stops the current child process. Temporary recovery images are discarded. Partial rips remain in hidden incomplete directories outside the transfer queue. Retry starts a fresh attempt. Wait for an idle drive before ejecting. If a failed job has already ejected, reinsert the disc. The timed rescue choice can also start recovery. MakeMKV's existing desktop title and repeat prompts retain their timeouts and defaults.
+- Cancel is available only during scan, imaging and ripping. It stops the current child process. Recovered sectors and their maps remain available for another attempt. Partial rips remain in hidden incomplete directories outside the transfer queue. Retry with Recovery enabled offers to resume a matching image for 30 seconds. Resume is the default. Delete and restart clears that save. Wait for an idle drive before ejecting. If a failed job has already ejected, reinsert the disc. The timed rescue choice can also start recovery. MakeMKV's existing desktop title and repeat prompts retain their timeouts and defaults.
 - Queue shows the latest metadata, organization or verification update, active copy or verification progress, pending files and recent results. Identification can fall back to filenames. Check flagged titles. Resolve conflicts or reconnect storage before running transfers again. A transfer error never requests automatic deletion of the source. Verified transfers retain the normal JellyPlex cleanup policy.
 - Library shows server-reported ingestion tasks and playback transcodes. Refresh asks the selected local server to scan. A successful request does not imply indexing is complete. MakeMKV continues to preserve the source streams. Touch does not start a separate encoder or rewrite library files.
 
@@ -103,7 +103,7 @@ Authenticate with the normal password form at `/login` or `/touch`. Keep the sec
 | GET `/api/touch/v1/library` | Local media server status, sessions, statistics and activity |
 | POST `/api/touch/v1/control` | JSON with an allowed action and explicit `confirm: true` |
 | POST `/mode`, `/recovery`, `/rerip` | Existing form fields with the same name as each endpoint |
-| POST `/rescue` | Existing form fields `token` from the active rescue request and `answer` of yes or no |
+| POST `/rescue` | Existing form fields `token` from the active rescue request and `answer` of yes or no for failed rips, yes or fresh for saved recoveries |
 | POST `/logout` | End session |
 
 For example, after confirming the specific operation, submit a JSON object using the current drive and revision. Never replay a command against a different revision.

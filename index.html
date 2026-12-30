@@ -67,6 +67,9 @@ button:disabled{opacity:.6;cursor:wait}
 <button value="episodes" disabled>Episodes</button>
 </div>
 <small id="modeHint" role="status">Loading mode…</small>
+<details><summary>Settings · Recovery storage</summary>
+<p>Saved disc images and maps. Active jobs are protected and hidden.</p>
+<div id="savedRecoveries"></div></details>
 <div id="rescues" aria-live="polite"></div>
 <div id="rerip" role="group" aria-label="Re-rip for new discs">
 <strong>Re-rip</strong>
@@ -213,18 +216,43 @@ function render(panel,rows){
     panel.append(box)
   }
 }
+function showSavedRecoveries(rows){
+  const box=document.getElementById('savedRecoveries')
+  const version=JSON.stringify(rows)
+  if(box.dataset.version===version)return
+  box.dataset.version=version
+  box.textContent=rows.length?'':'No inactive recoveries.'
+  for(const {id,size,allocated,updated} of rows){
+    const row=document.createElement('p'), button=document.createElement('button')
+    const label=new Date(updated*1000).toLocaleString()+' · '+(size/1e9).toFixed(2)+' GB disc · '+(allocated/1e6).toFixed(1)+' MB stored'
+    row.textContent=label+' '
+    button.textContent='Delete saved recovery'
+    button.onclick=async()=>{
+      if(!confirm('Permanently delete this image and recovery map?\n'+label))return
+      button.disabled=true
+      try{
+        const response=await fetch('/delete-recovery',{method:'POST',body:new URLSearchParams({id,confirm:'delete'}),signal:AbortSignal.timeout(5000)})
+        if(response.ok){row.remove();return}
+      }catch{}
+      button.disabled=false
+      alert('Could not delete. Check whether the recovery is active.')
+    }
+    row.append(button)
+    box.append(row)
+  }
+}
 function showRescues(requests){
   const box=document.getElementById('rescues')
   for(const row of [...box.children]){
     if(!requests.some(r=>r.token===row.id)) row.remove()
   }
-  for(const {token,drive,name,remaining} of requests){
+  for(const {token,drive,name,remaining,resume} of requests){
     let row=document.getElementById(token)
     if(!row){
       row=document.createElement('div')
       row.id=token
       row.append(document.createElement('p'))
-      for(const [answer,label] of [['yes','Recover disc'],['no','Eject']]){
+      for(const [answer,label] of resume?[['yes','Resume'],['fresh','Delete and start fresh']]:[['yes','Recover disc'],['no','Eject']]){
         const button=document.createElement('button')
         button.textContent=label
         button.onclick=async()=>{
@@ -241,7 +269,7 @@ function showRescues(requests){
       }
       box.append(row)
     }
-    row.firstChild.textContent=drive+' '+name+' — Rip failed. Attempt recovery? Ejecting in '+Math.ceil(remaining)+'s.'
+    row.firstChild.textContent=drive+' '+name+(resume?' — Continue saved recovery? Resuming in ':' — Rip failed. Attempt recovery? Ejecting in ')+Math.ceil(remaining)+'s.'
   }
 }
 function showRerip(value){
@@ -284,6 +312,7 @@ async function refresh(){
     if(response.ok) data=await response.json()
   }catch{}
   if(!savingMode && version===modeVersion){showMode(data.mode);showRerip(data.rerip);showRecovery(data.recovery)}
+  if(data.savedRecoveries) showSavedRecoveries(data.savedRecoveries)
   if(data.rescues) showRescues(data.rescues)
   announce(data.results || [])
   for(const id of ['automatic','transfers']){

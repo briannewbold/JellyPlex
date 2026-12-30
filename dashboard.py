@@ -123,11 +123,18 @@ async def handle(req):
                 raise web.HTTPServiceUnavailable()
         raise web.HTTPNotFound()
     if req.method=='POST':
+        if req.path == '/delete-recovery':
+            if not valid(key, ip): raise web.HTTPUnauthorized()
+            form = await req.post()
+            if form.get('confirm') != 'delete': raise web.HTTPBadRequest()
+            if not await asyncio.to_thread(mode['delete_recovery'], form.get('id')):
+                raise web.HTTPConflict()
+            return web.Response(status=204)
         if req.path == '/rescue':
             if not valid(key, ip): raise web.HTTPUnauthorized()
             form = await req.post()
             answer = form.get('answer')
-            if answer not in ('yes', 'no'): raise web.HTTPBadRequest()
+            if answer not in ('yes', 'no', 'fresh'): raise web.HTTPBadRequest()
             if not mode['rescue_state'](form.get('token'), answer):
                 raise web.HTTPConflict()
             return web.Response(status=204)
@@ -195,7 +202,7 @@ async def handle(req):
     signed=valid(key,ip)
     if req.path == '/status':
         if not signed: raise web.HTTPUnauthorized()
-        result = {'rescues': mode['pending_rescues']()}
+        result = {'rescues': mode['pending_rescues'](), 'savedRecoveries': mode['saved_recoveries']()}
         try:
             result['mode'] = mode['read']()
         except (OSError, ValueError):

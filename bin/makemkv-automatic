@@ -124,9 +124,9 @@ def dashboard(states, samples, primary, terminal=False):
         heading = stage
         counter = ""
         message = state.get("message", "")
-        if stage == "Rescue?":
+        if stage in ("Rescue?", "Resume?"):
             if first_prompt and terminal:
-                message = "[Y] Recover  [N] Eject   " + message
+                message = ("[Y] Resume  [N] Delete & restart   " if stage == "Resume?" else "[Y] Recover  [N] Eject   ") + message
             first_prompt = False
         if stage in ("Ripping", "Checking duration"):
             # Older workers report the ordinal only in their status message.
@@ -203,7 +203,7 @@ def draw(workers, current, directory, samples, primary):
         states[dev] = state
     print(dashboard(states, samples, primary, terminal=True), end="", flush=True)
     return next((state["request"] for state in states.values()
-                 if state.get("stage") == "Rescue?" and state.get("request")), None)
+                 if state.get("stage") in ("Rescue?", "Resume?") and state.get("request")), None)
 
 def status():
     # A reconnected drive can appear before the desktop grants access.
@@ -454,7 +454,7 @@ def rip(image=None, plan=None):
                 print(DEV, "Repeat prompt unavailable:", error)
                 proceed = False
             if not proceed:
-                report("Skipped", name=name)
+                report("Skipped", name=name, work=None)
                 result = sp.run(["eject", DEV], timeout=20)
                 (work/"rip.log").unlink()
                 work.rmdir()
@@ -463,7 +463,7 @@ def rip(image=None, plan=None):
                 return
         name, titles = choose(name, scanned, scan_mode)
         if not titles:
-            report("Skipped", name="")
+            report("Skipped", name="", work=None)
             note("Episodes mode: no titles over 14 minutes. Disc skipped.")
             sp.run(["eject", DEV])
             (work/"rip.log").unlink()
@@ -492,6 +492,7 @@ def rip(image=None, plan=None):
         finish(target)
     except Exception as error:
         report("Saved", error=True, message=f"Post-copy action failed: {error}")
+    return True
 
 def finish(target):
     report("Saved", name=target.name)
@@ -511,9 +512,19 @@ def shared_lock(filename=".allocation.lock"):
 def reserve(work, size):
     global reservation
     with shared_lock():
-        free = shutil.disk_usage(ROOT).free
-        for path in ROOT.glob(".incomplete-*/.reserved"):
-            with path.open() as other:
+        free = shutil.disk_usage(work).free
+        if (work/'disc.iso').exists():
+            free += min(size, (work/'disc.iso').stat().st_blocks * 512)
+        for path in [*ROOT.glob(".incomplete-*/.reserved"), *mode['recovery_root']().glob("*/.reserved")]:
+            if path.parent == work:
+                continue
+            try:
+                other = path.open()
+            except FileNotFoundError:
+                continue
+            with other:
+                if os.fstat(other.fileno()).st_dev != work.stat().st_dev:
+                    continue
                 try:
                     fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -569,6 +580,7 @@ PHASES = (
 
 def image_disc(image, mapfile, size):
     start = last_gain = time.monotonic()
+    resumed = Path(mapfile).exists()
     written = 0
     for phase, (message, limit, options) in enumerate(PHASES):
         window = time.monotonic()
@@ -588,7 +600,7 @@ def image_disc(image, mapfile, size):
                         code = proc.wait(timeout=2)
                     except sp.TimeoutExpired:
                         code = None
-                    progress = iso_progress(mapfile, size, phase > 0, start)
+                    progress = iso_progress(mapfile, size, resumed or phase > 0, start)
                     now = time.monotonic()
                     if progress:
                         if progress["written"] > written:
@@ -623,30 +635,152 @@ def image_disc(image, mapfile, size):
                     except sp.TimeoutExpired:
                         proc.kill()
 
+def media_generation():
+    # Linux increments diskseq on media changes. Never trust it across boots.
+    try:
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        seq = int(Path('/sys/class/block', Path(DEV).name, 'diskseq').read_text())
+        return f'{boot}:{DEV}:{seq}' if seq > 0 else None
+    except (OSError, ValueError):
+        return None
+
+def matches_disc(folder, size):
+    """Compare distributed, nonblank recovered sectors, never holes or just a label."""
+    image = folder / 'disc.iso'
+    if image.is_symlink() or not image.is_file():
+        return False
+    length = image.stat().st_size
+    generation = media_generation()
+    try:
+        unchanged = generation and (folder/'media').read_text() == generation
+    except OSError:
+        unchanged = False
+    for filename in ('disc.map', 'disc.map.bak'):
+        path = folder / filename
+        if path.is_symlink() or not path.is_file():
+            continue
+        written = iso_progress(path, size).get('written', 0)
+        if not written:
+            continue
+        ranges = []
+        seen = 0
+        with path.open() as stream:
+            for line in stream:
+                if not line.strip() or line.startswith('#'):
+                    continue
+                pos, count, mark = line.split()
+                if mark != '+':
+                    continue
+                pos, count = int(pos, 0), int(count, 0)
+                if pos + count > length or min(pos, count) < 0:
+                    break
+                if count >= 2048:
+                    ranges.append((count, pos))
+                seen += count
+        if seen != written:
+            continue
+        if unchanged:
+            return path
+        matches = set()
+        with image.open('rb', buffering=0) as saved, open(DEV, 'rb', buffering=0) as disc:
+            # Probe long readable runs first, spreading reads over the disc.
+            offsets = {}
+            for count, pos in sorted(ranges, reverse=True):
+                mid = (pos + count//2)//2048 * 2048
+                offsets.setdefault(mid * 64 // size, mid)
+                for point in (pos, pos + count - 2048, pos + count//8192 * 2048):
+                    offsets.setdefault(point * 64 // size, point)
+            for offset in offsets.values():
+                data = os.pread(saved.fileno(), 2048, offset)
+                if len(data) != 2048 or len(set(data)) < 16:
+                    continue
+                try:
+                    actual = os.pread(disc.fileno(), 2048, offset)
+                except OSError:
+                    continue
+                if actual != data:
+                    return False
+                matches.add(data)
+                if len(matches) >= 4:
+                    return path
+        return False
+    return False
+
+def ask_resume(written):
+    with mode['rescue_request'](DEV, f'{written/1e9:.2f} GB saved', resume=True) as (token, deadline):
+        while True:
+            item = mode['rescue_state'](token)
+            if not item or drive_status() != 4:
+                raise RuntimeError('Resume interrupted. Saved recovery retained.')
+            if item['choice'] or item['remaining'] <= 0:
+                return item['choice'] != 'fresh'
+            left = int(item['remaining'] + .999)
+            report('Resume?', request=token, message=f'Resume {written/1e9:.2f} GB in {left}s? No deletes it.')
+            time.sleep(.5)
+
+@contextmanager
+def recovery_folder(size):
+    root = mode['recovery_root']()
+    key = f'{size}-{secrets.token_hex(16)}'
+    generation = media_generation()
+    def recovered(entry):
+        return iso_progress(entry/'disc.map', size).get('written', 0)
+    for candidate in sorted(root.glob(f'{size}-*'), key=recovered, reverse=True):
+        with mode['locked_recovery'](candidate.name) as folder:
+            if not folder:
+                continue
+            source = matches_disc(folder, size)
+            if not source:
+                continue
+            keep = ask_resume(iso_progress(source, size)['written'])
+            if disc_bytes() != size or (generation and generation != media_generation()) or (
+                    not generation and matches_disc(folder, size) != source):
+                raise RuntimeError('Could not reconfirm disc. Saved recovery retained.')
+            if not keep:
+                shutil.rmtree(folder)
+                break
+            # Invalidate any cleanup button rendered before this session.
+            folder = folder.rename(root / key)
+            if source.name != 'disc.map':
+                (folder / source.name).replace(folder / 'disc.map')
+            yield folder
+            return
+    with mode['locked_recovery'](key, create=True) as folder:
+        if not folder:
+            raise RuntimeError('Recovery storage busy')
+        yield folder
+
 def rescue(plan=None):
     plan = plan or disc_plan()
     if status() != 4:
         raise RuntimeError("Disc unavailable")
     if not shutil.which("ddrescue"):
         raise RuntimeError("Install GNU ddrescue to recover discs")
-    report("Recovering disc", **plan._asdict(), request=None, size=0, fraction=0, error=False, message="Creating temporary ISO")
-    with tempfile.TemporaryDirectory(prefix=".incomplete-rescue-", dir=ROOT) as directory:
-        image = Path(directory)/"disc.iso"
-        mapfile = Path(directory)/"disc.map"
-        size = disc_bytes()
-        if not size:
-            raise RuntimeError("Unknown disc size")
-        reserve(image.parent, size)
+    size = disc_bytes()
+    if not size:
+        raise RuntimeError("Unknown disc size")
+    report("Recovering disc", **plan._asdict(), request=None, size=0, fraction=0, error=False, message="Checking saved recoveries")
+    with recovery_folder(size) as folder:
+        image, mapfile = folder/'disc.iso', folder/'disc.map'
+        (folder/'media').write_text(media_generation() or '')
+        report("Recovering disc", request=None, message="Creating temporary ISO")
+        complete = False
         try:
-            reason = image_disc(image, mapfile, size)
+            reserve(folder, size)
+            try:
+                reason = image_disc(image, mapfile, size)
+            finally:
+                reservation.close()
+                (folder/".reserved").unlink(missing_ok=True)
+            if not image.exists() or not image.stat().st_blocks:
+                raise RuntimeError("No readable data recovered")
+            if reason:
+                report(message=reason + ". Trying the partial ISO.")
+            saved = rip(image, plan)
+            complete = saved and iso_progress(mapfile, size).get('written') == size
         finally:
-            reservation.close()
-            (image.parent/".reserved").unlink(missing_ok=True)
-        if not image.exists() or not image.stat().st_blocks:
-            raise RuntimeError("No readable data recovered")
-        if reason:
-            report(message=reason + ". Trying the partial ISO.")
-        rip(image, plan)
+            if complete or not image.exists() or not image.stat().st_blocks:
+                shutil.rmtree(folder)
 
 def failed(error):
     report("Failed", error=True, message=f"Rip failed: {error}")
@@ -793,7 +927,9 @@ def supervise(directory):
                     if not key:
                         break
                     if pending and key.lower() in (b'y', b'n'):
-                        mode['rescue_state'](pending, 'yes' if key.lower()==b'y' else 'no')
+                        item = mode['rescue_state'](pending) or {}
+                        negative = 'fresh' if item.get('resume') else 'no'
+                        mode['rescue_state'](pending, 'yes' if key.lower()==b'y' else negative)
                     elif key.lower() == b'i':
                         try:
                             mode['save_recovery']('disabled' if mode['read_recovery']() == 'enabled' else 'enabled')
