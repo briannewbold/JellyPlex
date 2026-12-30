@@ -73,3 +73,41 @@ with tempfile.TemporaryDirectory() as tmp:
         screen = g['dashboard']({'sr0':state}, {}, True, terminal=True)
         assert '25.0%' in screen and 'GB written' in screen and 'ETA' in screen
     assert not g['iso_progress'](path, 2048)
+
+# Virtual clocks test both deadlines without touching a drive or sleeping.
+def timed_image(samples):
+    now = [0]
+    ticks = iter(samples)
+    processes = []
+    class Copier:
+        def __init__(self,cmd):
+            self.cmd=cmd
+            self.code=None
+            processes.append(self)
+        def __enter__(self): return self
+        def __exit__(self,*_): pass
+        def poll(self): return self.code
+        def wait(self,timeout):
+            if self.code is None:
+                now[0],self.code,self.written=next(ticks)
+                if self.code is None:
+                    raise g['sp'].TimeoutExpired(self.cmd,timeout)
+            return self.code
+        def terminate(self): self.code=-15
+    def progress(*args):
+        return dict(written=processes[-1].written,isoDetail='1 MB unread')
+    with patch.dict(g, iso_progress=progress), patch('subprocess.Popen',Copier), patch('time.monotonic',lambda:now[0]):
+        reason=g['image_disc']('out.iso','out.map',100)
+    assert '-N' in processes[0].cmd and '--no-trim' in processes[0].cmd
+    if len(processes)>1:
+        assert '-r0' in processes[1].cmd
+    if reason:
+        assert processes[-1].code==-15
+    return reason,len(processes)
+
+assert timed_image([(1,0,100)]) == (None,1)
+assert timed_image([(1,None,25),(91,None,25)])[0].startswith('No recovery progress')
+assert timed_image([(50,0,25),(649,None,26),(650,None,27)]) == ('Recovery time limit reached',2)
+assert timed_image([(7190,0,25),(7200,None,30)]) == ('Recovery time limit reached',2)
+assert timed_image([(7200,None,40)]) == ('Recovery time limit reached',1)
+print('Recovery deadline, stall and clean-disc tests passed')

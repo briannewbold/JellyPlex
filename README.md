@@ -15,7 +15,7 @@ A huge shoutout to [@dhh](https://github.com/dhh), David Heinemeier Hansson, the
 
 [Install JellyPlex Rip](https://github.com/briannewbold/JellyPlex-Rip#install-on-omarchy-x86-64) for a native desktop view of the drives, transfers and activity log after setting up JellyPlex.
 
-Press **I** in MakeMKV Automatic or enable **Recovery** for new discs to create a temporary ISO before scanning. Allow space for the disc image and the rip. The progress bar tracks bytes recovered by GNU ddrescue. The first-pass ETA excludes later attempts to read damaged sectors, scanning, and ripping. Retry time is unpredictable. The temporary image is removed after processing.
+Press **I** in MakeMKV Automatic or enable **Recovery** for new discs to create a temporary ISO before scanning. Allow space for the disc image and the rip. The progress bar tracks bytes recovered by GNU ddrescue. The first-pass ETA excludes later attempts to read damaged sectors, scanning, and ripping. Imaging is limited to two hours per disc, with at most ten minutes of that time spent revisiting unreadable areas. After 90 seconds without recovering more bytes, Automatic stops imaging early. A blocked drive read may delay shutdown. MakeMKV tries the available image if any data was copied. Missing sectors can prevent a rip or cause playback defects. Scanning, ripping and transfer time are separate. The temporary image is removed after processing.
 
 ## Choose a ripping mode
 

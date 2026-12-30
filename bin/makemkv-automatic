@@ -550,6 +550,63 @@ def ask_rescue(error):
 def disc_bytes():
     return int(Path("/sys/class/block", Path(DEV).name, "size").read_text()) * 512
 
+# Prioritize large readable regions. A drive may still block inside a kernel read.
+IMAGE_LIMIT = 2 * 60 * 60
+RETRY_LIMIT = 10 * 60
+STALL_LIMIT = 90
+
+def image_disc(image, mapfile, size):
+    start = last_gain = time.monotonic()
+    written = 0
+    passes = [
+        ("Creating temporary ISO", ["-n", "-N", "--no-trim"]),
+        ("Retrying unreadable sectors", ["-r0"]),
+    ]
+    for retry, (message, options) in enumerate(passes):
+        deadline = start + IMAGE_LIMIT
+        if retry:
+            deadline = min(deadline, time.monotonic() + RETRY_LIMIT)
+        if time.monotonic() >= deadline:
+            return "Imaging time limit reached"
+        report(message=message)
+        cmd = ["ddrescue", "-q", "--mapfile-interval=2", "-b", "2048", *options,
+               DEV, str(image), str(mapfile)]
+        with sp.Popen(cmd) as proc, cancellable(proc):
+            try:
+                while True:
+                    try:
+                        code = proc.wait(timeout=2)
+                    except sp.TimeoutExpired:
+                        code = None
+                    progress = iso_progress(mapfile, size, retry, start)
+                    now = time.monotonic()
+                    if progress:
+                        if progress["written"] > written:
+                            written = progress["written"]
+                            last_gain = now
+                        detail = progress["isoDetail"]
+                        if retry:
+                            detail = detail.split("   •")[0]
+                        progress["isoDetail"] = f"{detail} · Limit in {clock(deadline-now)}"
+                        report(**progress)
+                    if code is not None:
+                        if code:
+                            raise RuntimeError("ddrescue failed to image disc")
+                        if written >= size:
+                            return
+                        break
+                    if now >= deadline:
+                        return "Recovery time limit reached"
+                    if now - last_gain >= STALL_LIMIT:
+                        return "No recovery progress for 90 seconds"
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=8)
+                    except sp.TimeoutExpired:
+                        proc.kill()
+
 def rescue(plan=None):
     plan = plan or disc_plan()
     if status() != 4:
@@ -565,35 +622,14 @@ def rescue(plan=None):
             raise RuntimeError("Unknown disc size")
         reserve(image.parent, size)
         try:
-            start = time.monotonic()
-            for option, message in (("-n", "Creating temporary ISO"),
-                                    ("-r2", "Retrying unreadable sectors")):
-                report(message=message)
-                with sp.Popen(["ddrescue", "-q", "--mapfile-interval=2", "-b", "2048", option, DEV,
-                               str(image), str(mapfile)]) as proc, cancellable(proc):
-                    try:
-                        while True:
-                            try:
-                                code = proc.wait(timeout=2)
-                            except sp.TimeoutExpired:
-                                code = None
-                            progress = iso_progress(mapfile, size, option == "-r2", start)
-                            if progress:
-                                report(**progress)
-                            if code is not None:
-                                if code:
-                                    raise RuntimeError("ddrescue failed to image disc")
-                                break
-                    finally:
-                        if proc.poll() is None:
-                            proc.terminate()
-                            try: proc.wait(timeout=8)
-                            except sp.TimeoutExpired: proc.kill()
+            reason = image_disc(image, mapfile, size)
         finally:
             reservation.close()
             (image.parent/".reserved").unlink(missing_ok=True)
-        if not image.stat().st_blocks:
+        if not image.exists() or not image.stat().st_blocks:
             raise RuntimeError("No readable data recovered")
+        if reason:
+            report(message=reason + ". Trying the partial ISO.")
         rip(image, plan)
 
 def failed(error):
