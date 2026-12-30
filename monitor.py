@@ -2,6 +2,7 @@
 import subprocess
 import json, os, re, runpy, time, traceback
 from pathlib import Path
+from collections import deque
 from threading import Thread
 
 BIN = Path(__file__).resolve().parent/'bin'
@@ -62,7 +63,7 @@ def live_iso(app, proc, dev):
 
 def drive_row(dev, state):
     fields = ('stage','name','message','revision','media','error','fraction','size','position',
-              'count','isoTotal','written','isoStats','isoDetail','request','scan_mode','rerip','recovery')
+              'count','isoTotal','written','isoStats','isoDetail','isoRate','request','scan_mode','rerip','recovery')
     row = {key:state[key] for key in fields if key in state}
     row.setdefault('stage','Waiting for drive status')
     row.update(drive=dev, actions=touch['actions'](state))
@@ -108,6 +109,27 @@ def service_requests():
                 pass
         time.sleep(.5)
 
+# Keep pre-upgrade workers running while the monitor samples their counters.
+rate_history = {}
+rate_file = Path('/run/jellyplex/iso-rates.json')
+
+def legacy_rates(states):
+    now = time.monotonic()
+    rows = {}
+    for dev, state in states.items():
+        if (state.get('stage') != 'Recovering disc' or state.get('isoRate')
+                or not state.get('isoTotal') or 'written' not in state):
+            continue
+        history = rate_history.setdefault(dev, deque())
+        state['isoRate'] = automatic['recovery_rate'](history, state, now)
+        rows[dev] = [state['isoTotal'], state['isoRate']]
+    for dev in rate_history.keys() - rows.keys():
+        del rate_history[dev]
+    if rows:
+        temp = rate_file.with_suffix('.tmp')
+        temp.write_text(json.dumps([now, rows]))
+        temp.replace(rate_file)
+
 def drives():
     workers = list(processes('makemkv-automatic'))
     if not any(b'--watch' not in args for _,args in workers):
@@ -133,6 +155,7 @@ def drives():
                 states[dev] = state
         except (StopIteration,OSError,ValueError):
             continue
+    legacy_rates(states)
     touch['write']('touch-drives',dict(running=True,drives=[
         drive_row(dev,state) for dev,state in states.items()]))
     record_results(states)

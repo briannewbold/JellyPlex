@@ -154,6 +154,8 @@ def dashboard(states, samples, primary, terminal=False):
             if imaging:
                 row(message)
                 row(state["isoStats"])
+                if state.get("isoRate"):
+                    row(state["isoRate"], "32")
                 row(state["isoDetail"], "32")
                 continue
             elapsed = now-state["start"]
@@ -628,9 +630,37 @@ PHASES = (
     ("Retrying unreadable sectors", None, ["--cpass=0", "--no-trim", "-N", "-n", "-r1"]),
 )
 
+def speed(bps):
+    if bps >= 1e6:
+        return f"{bps/1e6:.2f} MB/s"
+    if bps >= 1000:
+        return f"{bps/1000:.1f} kB/s"
+    return f"{bps:.0f} B/s"
+
+def recovery_rate(history, progress, now):
+    # Only map deltas count. Saved bytes from a prior drive are the baseline.
+    written = progress['written']
+    untried = progress.get('untried', 0)
+    if history:
+        stamp, saved, left = history[-1]
+        if written < saved or untried > left or now < stamp or now - stamp > 30:
+            history.clear()
+    history.append((now, written, untried))
+    while len(history) > 1 and history[0][0] < now - 30:
+        history.popleft()
+    stamp, saved, left = history[0]
+    elapsed = now - stamp
+    if elapsed < 1:
+        return "Measuring recovery rate…"
+    rate = speed((written - saved) / elapsed) + " recovered"
+    if left:
+        rate += " · " + speed((left - untried) / elapsed) + " checked"
+    return rate
+
 def image_disc(image, mapfile, size):
     start = last_progress = time.monotonic()
     remaining = size
+    history = deque()
     resumed = Path(mapfile).exists()
     written = 0
     for phase, (message, limit, options) in enumerate(PHASES):
@@ -663,6 +693,7 @@ def image_disc(image, mapfile, size):
                         if phase == 0 and untried < remaining:
                             last_progress = now
                             remaining = untried
+                        progress["isoRate"] = recovery_rate(history, progress, now)
                         detail = progress["isoDetail"]
                         if resumed and phase == 0 and untried:
                             detail = f"{untried/1e9:.3f} GB still to try"

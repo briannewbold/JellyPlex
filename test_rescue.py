@@ -236,3 +236,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'Failed title IDs 0, 2' in g['snapshot']['outcome']
     g['finish'].assert_called_once()
 print('Cross-drive copying, isolated direct retries and episode salvage passed')
+
+# A saved image is a baseline, not a burst of reads. Failed probes can
+# increase coverage while the useful recovery rate stays at zero.
+history = g['deque']()
+def rate(now, gained, checked):
+    return g['recovery_rate'](history, dict(written=1_500_000_000+gained,
+                                          untried=2_000_000_000-checked), now)
+assert 'Measuring' in rate(0,0,0)
+assert rate(2,0,40000)=='0 B/s recovered · 20.0 kB/s checked'
+assert rate(10,2048,100000)=='205 B/s recovered · 10.0 kB/s checked'
+assert rate(30,30000000,60000000)=='1.00 MB/s recovered · 2.00 MB/s checked'
+rate(45,30000000,60000000)
+assert rate(60,30000000,60000000)=='0 B/s recovered · 0 B/s checked'
+assert 'Measuring' in rate(61,0,0)
+assert 'Measuring' in rate(95,0,0)
+print('Rolling recovery and checked rates passed')

@@ -87,6 +87,7 @@ function drive(d,i,full){
  <h2 class="${full?'':'clip'}">${esc(title)}</h2>
  ${d.fraction!=null?bar(d.fraction):''}
  <small class="${full?'':'clip'}">${esc(stats)}</small>
+ ${d.stage==='Recovering disc'&&d.isoRate?'<small>'+esc(d.isoRate)+'</small>':''}
  ${eta?'<small class="clip">'+esc(eta)+'</small>':''}
  <div class="actions">${controls.map(a=>btn(a+':'+i,d.stage==='Resume?'?(a==='yes'?'Resume':'Delete and restart'):names[a],a==='cancel'?'danger':'primary')).join('')}${!full?data.running===false?btn('watch',names.watch):btn('Rip','Details'):''}</div>
  </article>`
