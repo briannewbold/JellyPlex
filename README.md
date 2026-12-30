@@ -45,7 +45,7 @@ After confirmation, enter a unique dashboard password twice (12–256 characters
 
 The check prints the proposed settings without installing packages. Review the script, package build files and prompts before accepting. The installer uses pacman for Jellyfin and dependencies, and yay for the community packages [Plex Media Server](https://aur.archlinux.org/packages/plex-media-server) and [MakeMKV](https://aur.archlinux.org/packages/makemkv). It installs the included applications under `/opt/jellyplex` and adds desktop launchers. It leaves the system firewall alone.
 
-At the end of installation, you can give JellyPlex a star using a signed-in GitHub CLI or open the repository in your browser. Press Enter to skip.
+The installer and JellyPlex Rip share a single optional GitHub star prompt per desktop user. Accepting stars [JellyPlex](https://github.com/briannewbold/JellyPlex) with your active GitHub CLI account. If unavailable, the repository opens in your browser so you can click **Star** yourself. Declining skips the request permanently for that user profile.
 
 **Use a dedicated queue.** The timer checks all eligible MKVs under `~/Videos/JellyPlex`, including files you put there manually. After verifying the destination it **removes the queued original**. Outside approved re-rips, a different file with the same destination name keeps the original queued for review. Keep independent backups. Only copy media you are authorized to copy.
 
