@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory() as tmp:
     device.write_bytes(data)
     with patch('time.monotonic',side_effect=[10,40]):
         assert g['ask_resume'](32768)
-    with patch.dict(g, ask_resume=lambda _:True):
+    with patch.dict(g, ask_resume=lambda *_:True):
         with g['recovery_folder'](len(data)) as resumed:
             assert (resumed/'disc.iso').read_bytes()==data[:32768]
             assert not mode['delete_recovery'](resumed.name)
@@ -173,3 +173,62 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not mode['delete_recovery']('../mode')
     assert mode['delete_recovery'](new.name)
 print('Cancellation, cross-drive identity, resume timeout, fresh start and locked cleanup passed')
+
+# Use a second synthetic drive containing the missing ranges. The first
+# drive's completed blocks must survive; only unreadable ranges become '?'.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source = root/'sr1'
+    content = g['os'].urandom(65536)
+    source.write_bytes(content)
+    g.update(ROOT=root, DEV=str(source), disc_bytes=lambda:len(content))
+    mode['read'].__globals__['PATH'] = root/'mode'
+    with g['recovery_folder'](65536) as folder:
+        (folder/'disc.iso').write_bytes(content[:32768])
+        (folder/'disc.map').write_text('# Command line: ddrescue /dev/sr0 disc.iso disc.map\n'
+            '32768 - 1\n0 32768 +\n32768 8192 -\n40960 8192 *\n49152 16384 /\n')
+    with patch.dict(g, ask_resume=Mock(return_value=True)) as state:
+        with g['recovery_folder'](65536) as resumed:
+            g['ask_resume'].assert_called_once_with(32768,'/dev/sr0')
+            out, mapping = resumed/'disc.iso', resumed/'disc.map'
+            assert g['iso_progress'](mapping,65536)['written']==32768
+            assert mapping.read_text().strip().endswith('?')
+            # If the second pass reads a completed block, the result will differ.
+            source.write_bytes(bytes(32768)+content[32768:])
+            g['sp'].run(['ddrescue','-q','-b','2048',*g['PHASES'][0][2],source,out,mapping],check=True)
+            assert out.read_bytes()==content
+
+    settings = root/'.MakeMKV/settings.conf'
+    settings.parent.mkdir()
+    settings.write_text('io_ErrorRetryCount = "15"\nexample = "kept"\n')
+    with patch.object(Path,'home',return_value=root):
+        with g['read_settings']('dev:/dev/sr0') as env:
+            private = Path(env['HOME'])/'.MakeMKV/settings.conf'
+            assert private.read_text().splitlines()==['example = "kept"','','io_ErrorRetryCount = "1"']
+        assert not private.exists() and '"15"' in settings.read_text()
+        with g['read_settings']('iso:sample') as env:
+            assert env is None
+
+# Simulate a bad first and last episode with one valid episode between them.
+with tempfile.TemporaryDirectory() as tmp:
+    g=runpy.run_path('bin/makemkv-automatic')['rip'].__globals__
+    root=Path(tmp)
+    g.update(ROOT=root,DEV='/dev/mock',status=lambda:4,finish=Mock(),ARCHIVE=root/'archive')
+    g['mode']['read'].__globals__['PATH']=root/'mode'
+    def episode_run(args, log):
+        if args[0]=='info':
+            return ['CINFO:2,0,"Demo"']+[f'TINFO:{i},{field},0,"{value}"'
+                for i in range(3) for field,value in [(11,100),(9,'0:30:00')]]
+        (Path(args[-1])/'copy.mkv').write_bytes(b'episode')
+        if args[2]=='0':
+            raise RuntimeError('unreadable')
+        return ['MSG:5036,']
+    g['run']=episode_run
+    with patch('subprocess.check_output',side_effect=[b'1800',b'12']):
+        assert g['rip'](plan=g['DiscPlan']('episodes','disabled','disabled')) is False
+    g['reservation'].close()
+    assert [p.name for p in (root/'Demo').glob('*.mkv')]==['Demo - Title 01.mkv']
+    assert g['snapshot']['partial'] and '1/3 verified' in g['snapshot']['outcome']
+    assert 'Failed title IDs 0, 2' in g['snapshot']['outcome']
+    g['finish'].assert_called_once()
+print('Cross-drive copying, isolated direct retries and episode salvage passed')

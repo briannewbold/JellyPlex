@@ -17,6 +17,17 @@ A huge shoutout to [@dhh](https://github.com/dhh), David Heinemeier Hansson, the
 
 Press **I** in MakeMKV Automatic or enable **Recovery** for new discs to create a temporary ISO before scanning. Allow space for the disc image and the rip. The progress bar tracks bytes recovered by GNU ddrescue. The first-pass ETA excludes later attempts to read damaged sectors, scanning, and ripping. Balanced recovery allows up to three hours of imaging per disc. During the first two copying passes ddrescue skips slow regions below 1 MB/s, using skips from 1 to 32 MiB. It then trims damaged edges, sweeps skipped regions for up to 20 minutes, scrapes individual sectors for up to 20 minutes and retries known bad sectors once. These phases share the three-hour budget. After bulk copying, a phase gaining less than 10 MB in five minutes advances to the next strategy. After 90 seconds with no recovered bytes, imaging stops early. A blocked drive read may delay shutdown. MakeMKV tries the available image if any data was copied. Missing sectors can prevent a rip or cause playback defects. Scanning, ripping and transfer time are separate. A complete image is removed after a verified rip. Interrupted, incomplete and failed recoveries retain their image and ddrescue map in `/var/lib/jellyplex/recoveries`. Allow space on that filesystem as well as the rip destination.
 
+Direct MakeMKV reads use a temporary copy of the settings with one read retry. The desktop settings file stays unchanged. Drive firmware may still spend time on each request.
+
+In Episodes mode the worker continues after individual title failures, queues only verified episodes, and keeps the original title numbers. A **Partial** result includes the number verified, failed title IDs where available, and whether the source ISO was incomplete. Duration checks cannot rule out visible corruption. A saved image remains available after a partial result.
+
+### Continue recovery in the other drive
+
+1. Let the original job finish or cancel it and wait for the drive to become idle. Keep the saved recovery.
+2. Enable Recovery, choose Movies or Episodes, and insert the same disc into the other drive.
+3. Confirm the previous drive and byte count in the resume prompt. Choose Resume or wait 30 seconds. Delete and restart discards the saved work.
+4. The new drive copies only unresolved regions, including sectors the first drive classified as bad. The original successful sectors remain in place. Each new attempt gets a fresh Balanced budget.
+
 When starting Recovery again, the worker checks the media generation for an unchanged disc or compares recovered sectors on a reinserted disc of the same size. If too few samples are readable, the previous copy stays saved and a separate attempt starts. A match offers **Resume** for 30 seconds, with Resume as the default. **Delete and restart** (N in the terminal) discards that checkpoint and starts over. Each session gets a new time budget. Use the dashboard’s **Settings · Recovery storage** to review dates, disc sizes and allocated space, then confirm deletion of individual inactive saves. Active saves are locked.
 
 ## Choose a ripping mode

@@ -25,8 +25,11 @@ def record_results(states):
             continue
         failed = stage == 'Failed' or state.get('message','').startswith('Rip failed:')
         title = state.get('name') or f'Unknown disc ({dev})'
+        result = 'Failed' if failed else 'Partial' if state.get('partial') else 'Done'
+        if result == 'Partial':
+            title += ' · ' + state.get('outcome', 'Some data missing')
         events.append(dict(id=str(time.monotonic_ns()), at=time.monotonic(),
-                           title=title, result='Failed' if failed else 'Done'))
+                           title=title, result=result))
         del events[:-32]
 
 started = time.time()

@@ -12,3 +12,5 @@ result('Waiting for next disc','c',message='Rip failed: read error')
 result('Waiting for next disc','d',error=True,message='Post-copy action failed: eject')
 assert [e['result'] for e in m.events]==['Done','Failed','Failed','Done']
 assert len({e['id'] for e in m.events})==4
+result('Saved','e',partial=True,outcome='1/3 verified')
+assert m.events[-1]['result']=='Partial' and '1/3 verified' in m.events[-1]['title']

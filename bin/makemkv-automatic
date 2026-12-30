@@ -265,9 +265,33 @@ def cancellable(proc):
         if cancelled.is_set():
             raise Cancelled()
 
+@contextmanager
+def read_settings(source):
+    """Limit direct reads without racing another drive or editing GUI settings."""
+    if not source.startswith('dev:'):
+        yield None
+        return
+    base = Path.home()/'.MakeMKV'
+    with tempfile.TemporaryDirectory(prefix='makemkv-read-') as home:
+        private = Path(home)/'.MakeMKV'
+        private.mkdir(mode=0o700)
+        # Preserve registration and existing profiles. Give each subprocess its
+        # own writable settings file, even when two drives start simultaneously.
+        for entry in base.glob('*'):
+            if entry.name != 'settings.conf':
+                (private/entry.name).symlink_to(entry)
+        try:
+            lines = (base/'settings.conf').read_bytes().splitlines(keepends=True)
+        except FileNotFoundError:
+            lines = []
+        with (private/'settings.conf').open('wb') as out:
+            out.writelines(line for line in lines if not re.match(rb'\s*io_ErrorRetryCount\s*=', line))
+            out.write(b'\nio_ErrorRetryCount = "1"\n')
+        yield dict(os.environ, HOME=home)
+
 def run(args, log):
     pct = -1
-    with sp.Popen(BASE + args, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace") as proc, cancellable(proc):
+    with read_settings(args[1] if len(args) > 1 else '') as env, sp.Popen(BASE + args, env=env, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace") as proc, cancellable(proc):
         try:
             for line in proc.stdout:
                 log.write(line)
@@ -434,11 +458,12 @@ def rip(image=None, plan=None):
     plan = plan or disc_plan()
     scan_mode = plan.scan_mode
     source = "iso:" + str(image) if image else "dev:" + DEV
-    report("Waiting to scan", **plan._asdict())
+    partial_image = bool(image and snapshot.get('incomplete_image'))
+    report("Waiting to scan", **plan._asdict(), incomplete_image=partial_image)
     with shared_lock(".scan.lock"):
         if not image and status()!=4: return
         work = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=ROOT))
-        report("Scanning", **plan._asdict(), work=str(work), start=time.monotonic())
+        report("Scanning", **plan._asdict(), work=str(work), start=time.monotonic(), incomplete_image=partial_image)
         with (work/"rip.log").open("w", buffering=1) as log:
             log.write(f"MakeMKV Automatic mode={scan_mode}\n")
             # Consume the entire MakeMKV process before releasing the scan lock.
@@ -463,6 +488,8 @@ def rip(image=None, plan=None):
                 return
         name, titles = choose(name, scanned, scan_mode)
         if not titles:
+            if image and snapshot.get('incomplete_image'):
+                raise RuntimeError("No eligible episodes on partial image. Recovery saved.")
             report("Skipped", name="", work=None)
             note("Episodes mode: no titles over 14 minutes. Disc skipped.")
             sp.run(["eject", DEV])
@@ -473,9 +500,32 @@ def rip(image=None, plan=None):
         log.write(f"Automatic re-rip={int(repeat)}\n")
         report("Preparing", name=name, message="")
         reserve(work, sum(t[1] for t in titles))
+        verified, missed = [], []
         for position, title in enumerate(titles, 1):
-            copy_title(work, log, title, position, len(titles), source)
+            try:
+                copy_title(work, log, title, position, len(titles), source)
+            except (RuntimeError, ValueError, sp.CalledProcessError) as error:
+                if scan_mode != 'episodes' or len(titles) == 1 or (not image and status() != 4):
+                    raise
+                # Only unverified output from this title has an MKV suffix.
+                for output in work.glob('*.mkv'):
+                    output.unlink()
+                missed.append(title[0])
+                log.write(f"Automatic failed title={title[0]}: {error}\n")
+                report(message=f"Episode title {title[0]} failed. Keeping verified episodes.")
+                continue
+            verified.append(title)
             log.write(f"Automatic verified title={title[0]}\n")
+        if not verified:
+            raise RuntimeError("No episodes passed verification")
+        partial = bool(missed or partial_image)
+        summary = f"{len(verified)}/{len(titles)} verified"
+        if missed:
+            summary += " · Failed title IDs " + ", ".join(map(str, missed))
+        if partial_image:
+            summary += " · Incomplete ISO"
+        log.write(f"Automatic result={'Partial' if partial else 'Verified'} {summary}\n")
+        report(partial=partial, outcome=summary)
     with shared_lock():
         (work/".reserved").unlink()
         target = ROOT/name
@@ -484,7 +534,7 @@ def rip(image=None, plan=None):
             n += 1
             target = ROOT/f"{name} ({n})"
         filename = movie_name(name if repeat else target.name)
-        for i, _, _ in titles:
+        for i, _, _ in verified:
             output = filename if len(titles)==1 else f"{Path(filename).stem} - Title {i:02}.mkv"
             (work/f".verified-{i}").rename(work/output)
         work.rename(target)
@@ -492,13 +542,13 @@ def rip(image=None, plan=None):
         finish(target)
     except Exception as error:
         report("Saved", error=True, message=f"Post-copy action failed: {error}")
-    return True
+    return not partial
 
 def finish(target):
     report("Saved", name=target.name)
-    if sp.run(["eject",DEV]).returncode:
-        note("Copy verified. Please eject manually.")
-    else: note(f"Saved {target.name}. Disc ejected.")
+    result = ("Partial · " if snapshot.get("partial") else "Saved · ") + snapshot.get("outcome", target.name)
+    eject = sp.run(["eject",DEV]).returncode
+    note(result + (". Please eject manually." if eject else ". Disc ejected."))
     report(message=snapshot.get("message","") + " Queued for transfer.")
     sp.run(["systemctl","--user","start","--no-block","makemkv-transfer.service"])
 
@@ -690,7 +740,12 @@ def matches_disc(folder, size):
                 offsets.setdefault(mid * 64 // size, mid)
                 for point in (pos, pos + count - 2048, pos + count//8192 * 2048):
                     offsets.setdefault(point * 64 // size, point)
-            for offset in offsets.values():
+            # If scattered reads fail, also try the edges of long runs.
+            # These can remain readable even when their middles are damaged.
+            probes = list(offsets.values())
+            for count, pos in sorted(ranges, reverse=True)[:16]:
+                probes.extend((pos, pos + count - 2048))
+            for offset in dict.fromkeys(probes):
                 data = os.pread(saved.fileno(), 2048, offset)
                 if len(data) != 2048 or len(set(data)) < 16:
                     continue
@@ -706,8 +761,41 @@ def matches_disc(folder, size):
         return False
     return False
 
-def ask_resume(written):
-    with mode['rescue_request'](DEV, f'{written/1e9:.2f} GB saved', resume=True) as (token, deadline):
+def last_drive(folder, mapfile):
+    try:
+        drive = (folder/'last-drive').read_text().strip()
+        if re.fullmatch(r'/dev/sr[0-9]+', drive):
+            return drive
+    except OSError:
+        pass
+    # Existing checkpoints predate the last-drive file.
+    with mapfile.open() as stream:
+        for line in stream:
+            if not line.startswith('#'):
+                break
+            match = re.search(r' (/dev/sr[0-9]+) ', line)
+            if line.startswith('# Command line:') and match:
+                return match[1]
+
+def switch_drive(mapfile, size):
+    """A new drive gets bulk reads even for sectors marked bad by the old drive."""
+    prior = iso_progress(mapfile, size)['written']
+    temp = mapfile.with_suffix('.next')
+    converted = sp.check_output(['ddrescuelog', '--change-types=*/-,???', str(mapfile)])
+    # ddrescuelog preserves the old cursor. Begin at the first missing sector.
+    converted = re.sub(rb'^(?!#)\S+[ \t]+\S+[ \t]+[0-9]+[ \t]*$', b'0x0 ? 1',
+                       converted, count=1, flags=re.M)
+    temp.write_bytes(converted)
+    if iso_progress(temp, size).get('written') != prior:
+        raise RuntimeError('Could not verify switched-drive map. Original retained.')
+    shutil.copyfile(mapfile, mapfile.with_suffix('.previous'))
+    temp.replace(mapfile)
+
+def ask_resume(written, previous=None):
+    label = f'{written/1e9:.2f} GB'
+    if previous and previous != DEV:
+        label += f' from {previous}'
+    with mode['rescue_request'](DEV, label + ' saved', resume=True) as (token, deadline):
         while True:
             item = mode['rescue_state'](token)
             if not item or drive_status() != 4:
@@ -715,7 +803,7 @@ def ask_resume(written):
             if item['choice'] or item['remaining'] <= 0:
                 return item['choice'] != 'fresh'
             left = int(item['remaining'] + .999)
-            report('Resume?', request=token, message=f'Resume {written/1e9:.2f} GB in {left}s? No deletes it.')
+            report('Resume?', request=token, message=f'Resume {label} in {left}s? No deletes it.')
             time.sleep(.5)
 
 @contextmanager
@@ -732,7 +820,8 @@ def recovery_folder(size):
             source = matches_disc(folder, size)
             if not source:
                 continue
-            keep = ask_resume(iso_progress(source, size)['written'])
+            previous = last_drive(folder, source)
+            keep = ask_resume(iso_progress(source, size)['written'], previous)
             if disc_bytes() != size or (generation and generation != media_generation()) or (
                     not generation and matches_disc(folder, size) != source):
                 raise RuntimeError('Could not reconfirm disc. Saved recovery retained.')
@@ -743,6 +832,8 @@ def recovery_folder(size):
             folder = folder.rename(root / key)
             if source.name != 'disc.map':
                 (folder / source.name).replace(folder / 'disc.map')
+            if previous and previous != DEV:
+                switch_drive(folder/'disc.map', size)
             yield folder
             return
     with mode['locked_recovery'](key, create=True) as folder:
@@ -763,6 +854,7 @@ def rescue(plan=None):
     with recovery_folder(size) as folder:
         image, mapfile = folder/'disc.iso', folder/'disc.map'
         (folder/'media').write_text(media_generation() or '')
+        (folder/'last-drive').write_text(DEV)
         report("Recovering disc", request=None, message="Creating temporary ISO")
         complete = False
         try:
@@ -776,6 +868,7 @@ def rescue(plan=None):
                 raise RuntimeError("No readable data recovered")
             if reason:
                 report(message=reason + ". Trying the partial ISO.")
+            report(incomplete_image=iso_progress(mapfile, size).get('written') != size)
             saved = rip(image, plan)
             complete = saved and iso_progress(mapfile, size).get('written') == size
         finally:

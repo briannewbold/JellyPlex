@@ -188,7 +188,7 @@ def replacement_allowed(src):
         return False
     name = re.sub(r'[^\w .()-]', '_', raw).strip(' .')[:80] or 'Disc'
     filename = movie_name(name)
-    expected = {filename} if len(ids)==1 else {
+    expected = {filename} if len(ids)==1 and 'Automatic failed title=' not in text else {
         f"{Path(filename).stem} - Title {int(i):02}.mkv" for i in ids}
     if src.name not in expected:
         return False
